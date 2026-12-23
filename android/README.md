@@ -82,9 +82,11 @@ icons) drawn from the extension's icon, and notifications use the matching `ic_s
 - **Several computers, and strangers.** `GattService` keeps a send queue per connection (`Link`) and
   the Rust engine a session per connection, so paired computers can be connected at the same time and
   nobody else in range can disturb them. One code request at a time; another computer hears `busy`.
+- **Battery.** The phone advertises once a second, and more often only while a computer is likely about to
+  connect (`advertiseMode` in `GattService`).
 - **One approval screen per request.** `ApproveActivity` belongs to one request id and is closed by
-  the service when that request is answered, expires or loses its connection. It is never reused:
-  BiometricPrompt keeps a visible prompt but gives its result to the newest caller.
+  the service when that request is answered, expires, is given up on the computer or loses its
+  connection. It is never reused: BiometricPrompt keeps a visible prompt but gives its result to the newest caller.
 - **Codes** are computed in Rust (`otp_from_phone_proto::totp`, RFC 6238 test vectors) at release time; with
   under 2 s left in the period the phone waits for the next one.
 - **New fingerprint enrolled** -> Android invalidates the secrets' key, so saved accounts must be

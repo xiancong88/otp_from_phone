@@ -56,7 +56,7 @@ byte 0:   flags   bit0 = START, bit1 = END   (a single-packet message has both)
 byte 1..: payload fragment
 ```
 
-- Max fragment payload = negotiated ATT MTU minus 3 minus 1. Assume 20 bytes if the MTU is unknown, and expect 244 or more on Windows and recent Android.
+- Max fragment payload = negotiated ATT MTU minus 3 minus 1, and never more than 511 (Bluetooth's limit of 512 for one value, minus 1). Assume 20 bytes if the MTU is unknown, and expect 244 or more on Windows and recent Android.
 - Max reassembled message: 4096 bytes. A fragment that would exceed it aborts the message and the sender is told with an `error`.
 - GATT delivers writes and notifications on one characteristic in order, so no sequence number is needed. A START while a message is in progress discards the old partial message.
 
@@ -111,7 +111,7 @@ Unknown keys are ignored so minor versions can add fields. A message type the re
 
 ### Messages
 
-**`hello`** (both directions, first message after handshake). `{ t, id, proto: 1, app: "<version>" }`. Lets each side log the peer's version and negotiate optional features later.
+**`hello`** (both directions, first message after handshake). `{ t, id, proto: 1, app: "<version>" }`. Lets each side log the peer's version and negotiate optional features later. The phone adds `mtu`, the connection's ATT MTU if it knows it: Windows doesn't tell the helper, which sends 20-byte packets until then.
 
 **`get_code`** helper to phone.
 
@@ -144,6 +144,8 @@ Phone behaviour:
 | `username` | optional |
 
 Phone: look only at **unbound** entries. For each, compare `typed` with the code at the previous, current and next period. Exactly one match: show "Bind <entry> to <origin>?" and, on confirm, bind it. Zero or several matches return `error: no_match` or `ambiguous`. Rate-limit: 5 attempts per minute.
+
+**`cancel`** helper to phone. `{ t, id, request }`: the answer to `get_code` number `request` is no longer wanted, so the phone stops asking the user. No reply. The code may already be on its way; the helper then ignores it. (An older phone answers `unsupported` and asks until its timeout.)
 
 **`bound`** phone to helper. `{ t, id, label }`.
 
@@ -328,6 +330,15 @@ Decisions made while implementing section 11 that the draft above leaves open or
   phone buzzing. A sign-in from somewhere else can't cause a request: only this computer's browser asks.
   A box labelled as wanting an emailed, texted or recovery code doesn't count, but a page that says so
   only in its text can still cause an unneeded request.
+- **Advertising.** All day, mostly with no computer near, so once a second (Android's low-power mode).
+  Four times a second for 2 minutes after a computer was lost or Bluetooth came on, ten times while
+  pairing. It goes on while connected, as the phone may not notice that a link died.
+- **Giving up.** While the phone asks, the extension checks each second that the tab still exists and
+  still shows its code box. When the tab is closed, or the box has been gone for 4 s (the user typed the
+  code by hand, or left), it closes the native port. That travels by itself: the shim exits, its
+  connection to the daemon closes, and the link task sends `cancel`. Only the wait for the phone is
+  interrupted, never a write: half a message would break the encrypted session. For automatic requests,
+  giving up twice in a row counts as a decline.
 - **Fill.** The extension reads the origin from `tab.url` at click time (activeTab, no host permissions),
   fills only the top frame, and checks `location.origin` again in the page before filling, so a tab that
   navigated to another site while the user was approving is not filled. Field choice (`boxes.js`, shared with `auto.js`): the box the user
