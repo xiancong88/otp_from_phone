@@ -36,6 +36,9 @@ object SecretBox {
     /** How long after a fingerprint or phone unlock the key can be used. */
     const val WINDOW_SECONDS = 10
 
+    /** Longest secret [pack] takes, in bytes. */
+    const val MAX_PACKED = 255
+
     private fun keyStore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
     private fun key(): SecretKey {
@@ -108,7 +111,7 @@ object SecretBox {
     fun pack(secrets: List<ByteArray>): ByteArray {
         val out = java.io.ByteArrayOutputStream()
         secrets.forEach { s ->
-            require(s.size in 1..255) { "secret of ${s.size} bytes" }
+            require(s.size in 1..MAX_PACKED) { "secret of ${s.size} bytes" }
             out.write(s.size)
             out.write(s)
         }

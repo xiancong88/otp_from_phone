@@ -330,6 +330,10 @@ Decisions made while implementing section 11 that the draft above leaves open or
   phone buzzing. A sign-in from somewhere else can't cause a request: only this computer's browser asks.
   A box labelled as wanting an emailed, texted or recovery code doesn't count, but a page that says so
   only in its text can still cause an unneeded request.
+- **Backup file (section 10, item 4).** All accounts with their sites and names, in CBOR, encrypted with
+  XChaCha20-Poly1305 under a key from Argon2id (64 MiB, 3 passes) over the user's passphrase (12 characters
+  or more). `backup.rs` has the layout. Paired computers and the phone's own key are left out. Android's
+  own backup and phone-to-phone copy are off: they would bring data without the Keystore keys it needs.
 - **Advertising.** All day, mostly with no computer near, so once a second (Android's low-power mode).
   Four times a second for 2 minutes after a computer was lost or Bluetooth came on, ten times while
   pairing. It goes on while connected, as the phone may not notice that a link died.

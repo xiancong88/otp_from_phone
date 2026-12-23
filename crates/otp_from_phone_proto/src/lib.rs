@@ -7,8 +7,10 @@
 //! * [`helper`] / [`phone`]: sans-IO state machines for each end; callers move bytes to and from BLE.
 //! * [`totp`]   section 7: TOTP codes, `otpauth://` links, registrable-domain matching (phone side)
 //! * [`websites`] which websites a service signs in on, from a built-in list
+//! * [`backup`]   the encrypted backup file
 //! * [`migration`] Google Authenticator export codes (`otpauth-migration://`)
 
+pub mod backup;
 pub mod frag;
 pub mod helper;
 pub mod migration;

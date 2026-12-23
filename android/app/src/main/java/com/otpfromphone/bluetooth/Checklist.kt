@@ -5,7 +5,7 @@ import android.content.DialogInterface
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
 /**
- * A dialog listing `labels` with checkboxes, all ticked at first. A toggle button reads
+ * A dialog listing `labels` with checkboxes, all ticked at first unless [ticked] says otherwise. A toggle button reads
  * "Unselect all" while anything is ticked and "Select all" when nothing is; [positive] is disabled
  * while nothing is ticked. [onOk] gets which entries are ticked.
  */
@@ -15,9 +15,10 @@ fun checklist(
     labels: List<String>,
     positive: String,
     onCancel: () -> Unit = {},
+    ticked: (Int) -> Boolean = { true },
     onOk: (BooleanArray) -> Unit,
 ) {
-    val checked = BooleanArray(labels.size) { true }
+    val checked = BooleanArray(labels.size, ticked)
     val dialog = MaterialAlertDialogBuilder(activity)
         .setTitle(title)
         .setMultiChoiceItems(labels.toTypedArray(), checked) { _, i, on -> checked[i] = on }

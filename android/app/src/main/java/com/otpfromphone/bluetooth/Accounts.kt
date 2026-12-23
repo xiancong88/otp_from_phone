@@ -3,6 +3,7 @@ package com.otpfromphone.bluetooth
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import uniffi.otp_from_phone_ffi.BackupEntry
 import uniffi.otp_from_phone_ffi.OtpAlgorithm
 import uniffi.otp_from_phone_ffi.websitesFor
 import java.util.UUID
@@ -124,6 +125,28 @@ object Accounts {
                 UUID.randomUUID().toString(), issuer, name, algorithm, digits, period, emptyList(), secretBox,
                 secretIndex = secretIndex,
             )
+        }
+        save(ctx, list)
+        BackupFlow.outdated(ctx)
+    }
+
+    /** An account from a backup file, with its secret sealed for this phone. */
+    class Restored(val entry: BackupEntry, val secretBox: String, val secretIndex: Int)
+
+    /** Add accounts from a backup, all in one save. One already here gets the backup's key and settings, and its sites too. */
+    @Synchronized
+    fun restore(ctx: Context, restored: List<Restored>) {
+        val list = all(ctx).toMutableList()
+        restored.forEach { r ->
+            val a = r.entry.account
+            val i = list.indexOfFirst { it.sameIdentity(a.issuer, a.account) }
+            val old = list.getOrNull(i)
+            val new = Account(
+                old?.id ?: UUID.randomUUID().toString(), a.issuer, a.account, a.algorithm, a.digits.toInt(), a.period.toInt(),
+                (old?.sites.orEmpty() + r.entry.sites).distinct(), r.secretBox, old?.lastUsed.orEmpty(), r.secretIndex,
+                r.entry.displayName ?: old?.displayName,
+            )
+            if (old != null) list[i] = new else list += new
         }
         save(ctx, list)
     }

@@ -43,6 +43,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var logView: TextView
     private lateinit var tipJar: TipJar
     private lateinit var codes: CodesList
+    private lateinit var backup: BackupFlow
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -70,6 +71,9 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<View>(R.id.addScan).setOnClickListener { scanQr() }
         findViewById<View>(R.id.addKey).setOnClickListener { addByKey() }
+        backup = BackupFlow(this, ::refreshAccounts)
+        findViewById<View>(R.id.backUp).setOnClickListener { codes.lock(); backup.backUp() }
+        findViewById<View>(R.id.restore).setOnClickListener { codes.lock(); backup.restore() }
         findViewById<View>(R.id.exportAccounts).setOnClickListener { codes.lock(); ExportFlow(this).start() }
         findViewById<View>(R.id.pair).setOnClickListener { scanQr() }
         findViewById<View>(R.id.forget).setOnClickListener { confirmForgetAll() }
@@ -222,7 +226,10 @@ class MainActivity : AppCompatActivity() {
             UiLog.d("cannot read accounts: ${it.message}")
             emptyList()
         }
-        findViewById<View>(R.id.exportAccounts).visibility = if (list.isEmpty()) View.GONE else View.VISIBLE
+        listOf(R.id.exportAccounts, R.id.backUp, R.id.backupState).forEach {
+            findViewById<View>(it).visibility = if (list.isEmpty()) View.GONE else View.VISIBLE
+        }
+        findViewById<TextView>(R.id.backupState).text = BackupFlow.state(this)
         codes.show(list)
         if (list.isEmpty()) {
             accountsList.removeAllViews()
@@ -232,7 +239,8 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(statusDetail.currentTextColor)
                 text = "No accounts yet. When a site offers two-factor sign-in with an authenticator app, " +
                     "tap Scan QR code and scan the code it shows.\n\nMoving from Google Authenticator? There, tap " +
-                    "Transfer accounts, then Export, and scan its codes from a second device."
+                    "Transfer accounts, then Export, and scan its codes from a second device.\n\n" +
+                    "Have a backup from this app? Tap Restore backup."
             })
             return
         }
@@ -346,7 +354,7 @@ class MainActivity : AppCompatActivity() {
                 val acc = try {
                     accountFromKey(issuer.text.toString(), name.text.toString(), key.text.toString())
                 } catch (e: Exception) {
-                    toast(e.message ?: "Not a valid setup key", long = true)
+                    toast(e.words ?: "Not a valid setup key", long = true)
                     return@setPositiveButton
                 }
                 if (acc.issuer.isBlank()) {
@@ -524,7 +532,7 @@ class MainActivity : AppCompatActivity() {
                 val acc = try {
                     parseOtpauth(raw)
                 } catch (e: Exception) {
-                    toast(e.message ?: "Not a valid account code", long = true)
+                    toast(e.words ?: "Not a valid account code", long = true)
                     return
                 }
                 confirmAdd(acc)
@@ -533,7 +541,7 @@ class MainActivity : AppCompatActivity() {
                 val batch = try {
                     parseMigration(raw)
                 } catch (e: Exception) {
-                    toast(e.message ?: "Not a valid export code", long = true)
+                    toast(e.words ?: "Not a valid export code", long = true)
                     return
                 }
                 importBatch(batch)

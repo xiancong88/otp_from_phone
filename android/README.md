@@ -63,6 +63,9 @@ icons) drawn from the extension's icon, and notifications use the matching `ic_s
   registrable domain in `filesDir/icons` only after an approval, decoded and size-checked
   (`Icons.kt`), and shown on the codes list's site headers and in the approval screen's account
   picker (each account with its own linked site's icon, never the requesting site's).
+- **Backup.** `BackupFlow.kt`: one encrypted file, saved with the system file picker and read back to
+  check it. The main screen says when there is none or accounts were added since. Restoring leaves
+  accounts that are already on the phone unticked, as the backup may be older.
 - **Exporting.** "Export codes" turns chosen accounts into the same
   `otpauth-migration://` QR codes (10 accounts per code; `migration::export`, QR drawn from
   `qr_matrix`). Opening the secrets takes one fingerprint per box (accounts imported together share
@@ -90,7 +93,7 @@ icons) drawn from the extension's icon, and notifications use the matching `ic_s
 - **Codes** are computed in Rust (`otp_from_phone_proto::totp`, RFC 6238 test vectors) at release time; with
   under 2 s left in the period the phone waits for the next one.
 - **New fingerprint enrolled** -> Android invalidates the secrets' key, so saved accounts must be
-  added again (there is no backup/export yet: PROTOCOL.md section 10, item 4).
+  added again, from a backup if there is one.
 
 ## Tip jar (Google Play Billing)
 

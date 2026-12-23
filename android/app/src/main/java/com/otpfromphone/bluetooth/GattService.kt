@@ -497,7 +497,7 @@ class GattService : Service() {
             null
         } catch (e: Exception) {
             UiLog.d("could not start pairing: ${e.message}")
-            e.message ?: "invalid pairing code"
+            e.words ?: "invalid pairing code"
         }
     }
 

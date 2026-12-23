@@ -8,6 +8,7 @@
 //! `PhoneEngine` is sans-IO, so this layer is thin: bytes in, bytes + events out. Android calls
 //! come from binder threads, hence the Mutex.
 
+use otp_from_phone_proto::backup;
 use otp_from_phone_proto::msg::ErrorCode;
 #[cfg(test)]
 use otp_from_phone_proto::noise::dev;
@@ -288,6 +289,19 @@ impl From<totp::Account> for OtpAccount {
     }
 }
 
+impl From<OtpAccount> for totp::Account {
+    fn from(a: OtpAccount) -> Self {
+        Self {
+            issuer: a.issuer,
+            account: a.account,
+            secret: a.secret,
+            algorithm: a.algorithm.into(),
+            digits: a.digits,
+            period: a.period,
+        }
+    }
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct TotpCode {
     pub code: String,
@@ -359,17 +373,7 @@ pub struct ExportCodes {
 pub fn export_migration(accounts: Vec<OtpAccount>) -> Result<ExportCodes, BridgeError> {
     let mut id = [0u8; 4];
     getrandom::getrandom(&mut id).map_err(fail)?;
-    let accounts: Vec<totp::Account> = accounts
-        .into_iter()
-        .map(|a| totp::Account {
-            issuer: a.issuer,
-            account: a.account,
-            secret: a.secret,
-            algorithm: a.algorithm.into(),
-            digits: a.digits,
-            period: a.period,
-        })
-        .collect();
+    let accounts: Vec<totp::Account> = accounts.into_iter().map(Into::into).collect();
     let (uris, skipped) = otp_from_phone_proto::migration::export(&accounts, u32::from_le_bytes(id) & 0x7fff_ffff);
     Ok(ExportCodes { uris, skipped })
 }
@@ -394,6 +398,48 @@ pub fn qr_matrix(text: String) -> Result<QrMatrix, BridgeError> {
 #[uniffi::export]
 pub fn registrable_domain(origin: String) -> Option<String> {
     totp::registrable_domain(&origin)
+}
+
+// ---- backup file -------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct BackupEntry {
+    pub account: OtpAccount,
+    /// Registrable domains the account is linked to.
+    pub sites: Vec<String>,
+    pub display_name: Option<String>,
+}
+
+/// What is wrong with a new passphrase, in words for the user, or null if it will do.
+#[uniffi::export]
+pub fn passphrase_problem(passphrase: String) -> Option<String> {
+    backup::check_passphrase(&passphrase).err().map(|e| e.to_string())
+}
+
+/// Why `file` can't be a backup to restore, or null if it looks like one. Needs no passphrase.
+#[uniffi::export]
+pub fn backup_file_problem(file: Vec<u8>) -> Option<String> {
+    backup::check_file(&file).err().map(|e| e.to_string())
+}
+
+/// The encrypted backup file. Takes about a second: call it off the main thread.
+#[uniffi::export]
+pub fn create_backup(entries: Vec<BackupEntry>, passphrase: String) -> Result<Vec<u8>, BridgeError> {
+    let entries: Vec<_> = entries
+        .into_iter()
+        .map(|e| backup::Entry { account: e.account.into(), sites: e.sites, display_name: e.display_name })
+        .collect();
+    backup::create(&entries, &zeroize::Zeroizing::new(passphrase)).map_err(fail)
+}
+
+/// The accounts in a backup file. Takes about a second: call it off the main thread.
+#[uniffi::export]
+pub fn open_backup(file: Vec<u8>, passphrase: String) -> Result<Vec<BackupEntry>, BridgeError> {
+    let entries = backup::open(&file, &zeroize::Zeroizing::new(passphrase)).map_err(fail)?;
+    Ok(entries
+        .into_iter()
+        .map(|e| BackupEntry { account: e.account.into(), sites: e.sites, display_name: e.display_name })
+        .collect())
 }
 
 /// The registrable domains a service uses ("GitHub" -> `github.com`), its main one first, from the

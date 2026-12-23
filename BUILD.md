@@ -89,6 +89,8 @@ scan the QR code -> confirm. The page finishes by itself (within about 10 second
   then scan each export QR code with **Scan QR code** (from another device's screen: Google
   Authenticator blocks screenshots). Tick the accounts, confirm with one fingerprint per code,
   then **Enter websites** for those the app doesn't know (or later, from each account's ⋮ menu).
+- **Back up** (under the accounts) saves all accounts in one file, locked with a passphrase. Keep it off
+  the phone. On a new phone: install the app, **Restore backup**, then pair the computer again.
 - Moving to another authenticator: **Export codes** (under the accounts) shows QR codes in Google
   Authenticator's transfer format, which most authenticator apps import; scan them from the other device.
 - **Show codes** (above the accounts) shows every current code after one fingerprint; tap a code to
