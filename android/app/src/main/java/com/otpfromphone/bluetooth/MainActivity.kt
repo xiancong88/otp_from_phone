@@ -253,13 +253,16 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun textDialog(title: String, hint: String, value: String, message: String?, onOk: (String) -> Unit) {
+    private fun textDialog(
+        title: String, hint: String, value: String, message: String?,
+        cancel: String = "Cancel", onCancel: () -> Unit = {}, onOk: (String) -> Unit,
+    ) {
         val layout = com.google.android.material.textfield.TextInputLayout(this).apply { this.hint = hint }
         val input = TextInputEditText(layout.context).apply { setText(value); setSelection(value.length) }
         layout.addView(input)
         val pad = (24 * resources.displayMetrics.density).toInt()
         val frame = android.widget.FrameLayout(this).apply { setPadding(pad, pad / 3, pad, 0); addView(layout) }
-        val d = dialog().setTitle(title).setView(frame).setNegativeButton("Cancel", null)
+        val d = dialog().setTitle(title).setView(frame).setNegativeButton(cancel) { _, _ -> onCancel() }
             .setPositiveButton("Save") { _, _ -> onOk(input.text.toString()) }
         message?.let { d.setMessage(it) }
         d.show()
@@ -273,20 +276,40 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Link ahead of time, e.g. accounts imported from Google Authenticator. */
-    private fun linkToSite(a: Account) {
-        textDialog("Link to a site", "Website, e.g. github.com", "", "Codes for this account will be offered on that site.") { input ->
+    /**
+     * The only way a site becomes entitled to an account's codes. The user types the address: a
+     * request from the computer never offers to link the site it came from (see ApproveActivity).
+     */
+    private fun linkToSite(a: Account, cancel: String = "Cancel", next: () -> Unit = {}) {
+        textDialog(
+            "Which website is ${a.label} for?", "Website, e.g. github.com", "",
+            "Codes for this account are only sent to the websites you enter here. Type the address you know, " +
+                "not one from a message or a page you're unsure about.",
+            cancel, onCancel = next,
+        ) { input ->
             val text = input.trim().lowercase()
             val site = uniffi.otp_from_phone_ffi.registrableDomain(if ("://" in text) text else "https://$text")
             if (site == null) {
                 toast("\"$input\" isn't a website address", long = true)
+                linkToSite(a, cancel, next)
             } else {
                 Accounts.link(this, a.id, site)
                 toast("Linked to $site")
                 refreshAccounts()
+                next()
             }
         }
     }
+
+    /** Ask for the website of each of these new accounts in turn. */
+    private fun linkEach(accounts: List<Account>) {
+        val a = accounts.firstOrNull() ?: return
+        linkToSite(a, cancel = if (accounts.size > 1) "Skip" else "Later") { linkEach(accounts.drop(1)) }
+    }
+
+    /** Of the accounts just saved, those no site is linked to (a replaced account keeps its sites). */
+    private fun unlinked(saved: List<OtpAccount>): List<Account> =
+        saved.mapNotNull { Accounts.find(this, it.issuer, it.account) }.filter { it.sites.isEmpty() }
 
     private fun confirmDelete(a: Account) {
         dialog()
@@ -340,7 +363,7 @@ class MainActivity : AppCompatActivity() {
             .setTitle(if (existing != null) "Replace $label?" else "Add $label?")
             .setMessage(
                 if (existing != null) "This phone already has $label. Replace it if you set up two-factor again on the site. It keeps its linked sites."
-                else "It's linked to its website the first time your computer asks for its code."
+                else "Next, you'll enter the website it's for."
             )
             .setOnCancelListener { acc.secret.fill(0) }
             .setNegativeButton("Cancel") { _, _ -> acc.secret.fill(0) }
@@ -361,6 +384,7 @@ class MainActivity : AppCompatActivity() {
                     Accounts.upsert(this, acc.issuer, acc.account, acc.algorithm, acc.digits.toInt(), acc.period.toInt(), box)
                     UiLog.d("account saved: $label")
                     toast("Saved $label")
+                    linkEach(unlinked(listOf(acc)))
                 } catch (e: Exception) {
                     toast("Couldn't save: ${e.message}", long = true)
                 } finally {
@@ -430,7 +454,7 @@ class MainActivity : AppCompatActivity() {
                         Accounts.upsert(this, a.issuer, a.account, a.algorithm, a.digits.toInt(), a.period.toInt(), box, i)
                     }
                     UiLog.d("imported $n account(s) from a Google Authenticator export")
-                    afterImport(n, b)
+                    afterImport(n, b, unlinked(chosen))
                 } catch (e: Exception) {
                     toast("Couldn't save: ${e.message}", long = true)
                 } finally {
@@ -445,12 +469,16 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun afterImport(n: Int, b: MigrationBatch) {
+    private fun afterImport(n: Int, b: MigrationBatch, unlinked: List<Account>) {
         val more = b.index + 1u < b.size
         val lines = mutableListOf(if (n == 1) "Imported 1 account." else "Imported $n accounts.")
-        lines += "Each one is linked to its website the first time your computer asks for its code."
+        if (unlinked.isNotEmpty()) {
+            lines += "Your computer can get an account's codes once you've entered its website: do it now, or later " +
+                "with ⋮ next to the account, then \"Link to a site…\"."
+        }
         if (b.skipped.isNotEmpty()) lines += "\nNot supported:\n" + b.skipped.joinToString("\n")
         val d = dialog().setTitle("Done").setMessage(lines.joinToString("\n"))
+        if (unlinked.isNotEmpty()) d.setNeutralButton("Enter websites") { _, _ -> linkEach(unlinked) }
         if (more) {
             d.setNegativeButton("Later", null)
                 .setPositiveButton("Scan code ${b.index + 2u} of ${b.size}") { _, _ -> scanQr() }

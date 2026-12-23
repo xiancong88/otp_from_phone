@@ -24,11 +24,29 @@ import uniffi.otp_from_phone_ffi.registrableDomain
  * is cancelled or never shown on many devices.
  *
  * Then: pick the account linked to the site (with several, the one last used there is offered
- * first, with "Use another account" to switch; the first time, let the user link one, with a
- * warning about lookalike sites), and open its secret with BiometricPrompt. The secret's Keystore
- * key needs that biometric, so the fingerprint is both the approval and the decryption.
+ * first, with "Use another account" to switch), and open its secret with BiometricPrompt. The
+ * secret's Keystore key needs that biometric, so the fingerprint is both the approval and the
+ * decryption.
+ *
+ * A site no account is linked to gets nothing, and this screen doesn't offer to link one: whoever is
+ * looking at a scam site believes it is the real one, so a question here would protect nobody. Sites
+ * are linked in the app, by typing the address (MainActivity).
+ *
+ * One screen belongs to one request, and closes when the request is over ([close]). Never show a
+ * second request in it: BiometricPrompt keeps a visible prompt, text and all, but hands its result to
+ * the newest caller, so the user would read one site and approve another.
  */
 class ApproveActivity : AppCompatActivity() {
+
+    companion object {
+        /** The open approval screen, if any. Main thread only. */
+        private var current: ApproveActivity? = null
+
+        /** Request `id` is over: close its screen without answering. */
+        fun close(id: Long) {
+            current?.takeIf { it.requestId == id }?.closeUnanswered()
+        }
+    }
 
     private var requestId = -1L
     private var created = 0L
@@ -67,35 +85,20 @@ class ApproveActivity : AppCompatActivity() {
         start(intent)
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        start(intent)
-    }
-
     override fun onDestroy() {
+        if (current === this) current = null
         unregisterReceiver(userPresent)
-        expiry.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 
-    /** The phone answers "timeout" after 60 s (GattService); close this screen then too. */
-    private val expiry = android.os.Handler(android.os.Looper.getMainLooper())
-
     private fun start(i: Intent) {
-        finished = false
-        unlockedHere = false
-        unlockRequested = false
-        proceeded = false
-        lockDialog = null
-        expiry.removeCallbacksAndMessages(null)
-        expiry.postDelayed({
-            if (!finished) {
-                UiLog.d("request expired: closing the approval screen")
-                finished = true
-                finishQuietly()
-            }
-        }, GattService.APPROVAL_TIMEOUT_MS)
         requestId = i.getLongExtra(GattService.EXTRA_ID, -1)
+        if (GattService.instance?.isWaiting(requestId) != true) {
+            UiLog.d("request #$requestId is already over: nothing to approve")
+            return closeUnanswered()
+        }
+        current?.closeUnanswered() // the same request, opened again from its notification
+        current = this
         val origin = i.getStringExtra(GattService.EXTRA_ORIGIN) ?: "?"
         val username = i.getStringExtra(GattService.EXTRA_USERNAME)
         pendingOrigin = origin
@@ -116,7 +119,7 @@ class ApproveActivity : AppCompatActivity() {
      * user taps Unlock. A cancelled unlock comes back here instead of declining.
      */
     private fun askOverLockScreen(origin: String, username: String?) {
-        if (finished || proceeded) return
+        if (over || proceeded) return
         unlockRequested = false
         val host = Uri.parse(origin).host ?: origin
         lockDialog = dialog()
@@ -145,7 +148,7 @@ class ApproveActivity : AppCompatActivity() {
     private fun afterUnlockAttempt(origin: String, username: String?, why: String) {
         window.decorView.postDelayed({
             when {
-                finished || proceeded -> {}
+                over || proceeded -> {}
                 !keyguard.isKeyguardLocked -> proceed(origin, username, "$why, but the phone is unlocked")
                 else -> {
                     UiLog.d("$why: asking again")
@@ -161,7 +164,7 @@ class ApproveActivity : AppCompatActivity() {
      * usual fingerprint prompt instead.
      */
     private fun proceed(origin: String, username: String?, why: String) {
-        if (finished || proceeded) return
+        if (over || proceeded) return
         proceeded = true
         lockDialog?.dismiss()
         unlockedHere = unlockRequested
@@ -202,7 +205,8 @@ class ApproveActivity : AppCompatActivity() {
         val hinted = username?.trim()?.takeIf { it.isNotEmpty() }
             ?.let { u -> linked.firstOrNull { it.name.equals(u, ignoreCase = true) } }
         // "Use another account": this site's accounts, then accounts not linked to any site yet (e.g. a
-        // Google Authenticator import), so a second account can be added to a site. Shown only when
+        // Google Authenticator import), so a second account can be added to a site the user has
+        // linked before (never to a new one: see explainNotLinked). Shown only when
         // there is something to switch to; accounts already used on other sites stay out of the list
         // (the account menu's "Link to a site…" covers an account shared between sites).
         val choices = (linked + all.filter { it.sites.isEmpty() }).takeIf { it.size > 1 }
@@ -211,41 +215,26 @@ class ApproveActivity : AppCompatActivity() {
             linked.size == 1 -> release(linked[0], site, linking = false, others = choices)
             linked.size > 1 && site in linked[0].lastUsed -> release(linked[0], site, linking = false, others = choices)
             linked.size > 1 -> pickFor(site, choices ?: linked)
-            else -> offerLink(site, all)
+            else -> explainNotLinked(site)
         }
     }
 
-    /** Choose among `accounts` for `site`; one not used there yet gets linked on approval. */
-    private fun pickFor(site: String, accounts: List<Account>) =
-        pick("Which account for $site?", accounts, site) { release(it, site, linking = site !in it.sites) }
-
-    /** No account is linked to `site` yet: confirm the site first, then pick the account to link. */
-    private fun offerLink(site: String, accounts: List<Account>) {
-        dialog()
-            .setTitle("New site: $site")
-            .setMessage(
-                "No account is linked to $site yet.\n\n" +
-                    "Only continue if you are signing in to $site. Check the address bar on your computer: " +
-                    "scam sites use names that look similar."
-            )
-            .setNegativeButton("Cancel") { _, _ -> finishWith(DenyReason.DENIED) }
-            .setPositiveButton("Choose account") { _, _ ->
-                pick("Link which account to $site?", accounts) { release(it, site, linking = true) }
-            }
-            .show()
-    }
+    /** No account is linked to `site`: send nothing, and say where to link one if the site is right. */
+    private fun explainNotLinked(site: String) = explain(
+        "No account for $site",
+        "None of your accounts is linked to $site, so no code was sent.\n\n" +
+            "Check the address bar on your computer: scam sites use names that look similar. If this is a " +
+            "site you know, open OTP from phone, tap ⋮ next to its account, then \"Link to a site…\", " +
+            "and type the address yourself.",
+        DenyReason.NO_MATCH,
+    )
 
     /**
-     * The account list, each with its own site's icon (from the sites it is already linked to, so
-     * the requesting site can't choose what appears here).
+     * Choose among `accounts` for `site`; one not used there yet gets linked on approval. Each is
+     * shown with its own site's icon (from the sites it is already linked to, so the requesting site
+     * can't choose what appears here).
      */
-    private fun pick(title: String, accounts: List<Account>, site: String? = null, onPick: (Account) -> Unit) {
-        fun note(a: Account) = when {
-            site != null && site in a.sites -> null
-            site != null -> "Not used on $site yet"
-            a.sites.isEmpty() -> null
-            else -> "Used on ${a.sites.joinToString()}"
-        }
+    private fun pickFor(site: String, accounts: List<Account>) {
         val adapter = object : ArrayAdapter<Account>(this, 0, accounts) {
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                 val a = accounts[position]
@@ -256,15 +245,15 @@ class ApproveActivity : AppCompatActivity() {
                 Icons.bindAccount(row, a)
                 row.findViewById<TextView>(R.id.title).text = a.label
                 row.findViewById<TextView>(R.id.subtitle).apply {
-                    text = note(a) ?: ""
+                    text = if (site in a.sites) "" else "Not used on $site yet"
                     visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
                 }
                 return row
             }
         }
         dialog()
-            .setTitle(title)
-            .setAdapter(adapter) { _, which -> onPick(accounts[which]) }
+            .setTitle("Which account for $site?")
+            .setAdapter(adapter) { _, which -> release(accounts[which], site, linking = site !in accounts[which].sites) }
             .setNegativeButton("Cancel") { _, _ -> finishWith(DenyReason.DENIED) }
             .show()
     }
@@ -295,6 +284,7 @@ class ApproveActivity : AppCompatActivity() {
     /** Handles the prompt's buttons and errors the same way for both kinds of prompt. */
     private fun onPromptError(code: Int, msg: CharSequence, site: String, others: List<Account>?) {
         UiLog.d("biometric error $code: $msg")
+        if (over) return // closing this screen cancels its prompt: not the user's answer
         if (others != null && code == BiometricPrompt.ERROR_NEGATIVE_BUTTON) return pickFor(site, others)
         val locked = code == BiometricPrompt.ERROR_LOCKOUT || code == BiometricPrompt.ERROR_LOCKOUT_PERMANENT
         finishWith(if (locked) DenyReason.LOCKED_OUT else DenyReason.DENIED)
@@ -308,7 +298,8 @@ class ApproveActivity : AppCompatActivity() {
             subtitle = account.label,
             description = description(account, site, linking, others),
             negative = if (others != null) "Use another account" else "Deny",
-            onSuccess = {
+            onSuccess = onSuccess@{
+                if (over) return@onSuccess
                 UiLog.d("biometric OK (+${SystemClock.elapsedRealtime() - created} ms after activity start)")
                 sendNow(account, site, linking, afterFingerprint = true)
             },
@@ -319,6 +310,7 @@ class ApproveActivity : AppCompatActivity() {
 
     /** Open the secret (the key is in its window after the unlock or fingerprint) and send the code. */
     private fun sendNow(account: Account, site: String, linking: Boolean, afterFingerprint: Boolean = false) {
+        if (over) return
         val opened = try {
             SecretBox.open(account.secretBox)
         } catch (e: UserNotAuthenticatedException) {
@@ -354,6 +346,7 @@ class ApproveActivity : AppCompatActivity() {
             negative = if (others != null) "Use another account" else "Deny",
             cipher = cipher,
             onSuccess = { c ->
+                if (over) return@prompt
                 val opened = try {
                     SecretBox.legacyOpen(c, account.secretBox)
                 } catch (e: Exception) {
@@ -388,20 +381,22 @@ class ApproveActivity : AppCompatActivity() {
         } finally {
             opened.fill(0)
         }
-        try {
+        val sent = try {
+            val here = Accounts.forSite(this, site).size + if (linking) 1 else 0
+            GattService.instance?.approve(requestId, site, secret, account, multipleOnSite = here > 1) ?: false
+        } finally {
+            secret.fill(0)
+        }
+        if (sent) {
             if (linking) {
                 Accounts.link(this, account.id, site)
                 UiLog.d("linked ${account.label} to $site")
             }
             Accounts.markUsed(this, account.id, site)
-            GattService.instance?.keepIcon(requestId, site)
-            val multipleOnSite = Accounts.forSite(this, site).size > 1
-            GattService.instance?.approve(requestId, secret, account, multipleOnSite)
-        } finally {
-            secret.fill(0)
+        } else {
+            UiLog.d("not released: request #$requestId is already over")
         }
-        finished = true
-        finishQuietly()
+        closeUnanswered() // approve() already closed it, unless the request was over
     }
 
     /** A dialog whose dismissal (back, tap outside) counts as declining. */
@@ -417,8 +412,16 @@ class ApproveActivity : AppCompatActivity() {
             .show()
     }
 
+    /** This screen has done its part, or is being closed: whatever still arrives is no answer. */
+    private val over get() = finished || isFinishing || isDestroyed
+
+    private fun closeUnanswered() {
+        finished = true
+        finishQuietly()
+    }
+
     private fun finishWith(reason: DenyReason) {
-        if (finished) return
+        if (over) return
         finished = true
         GattService.instance?.deny(requestId, reason)
         finishQuietly()

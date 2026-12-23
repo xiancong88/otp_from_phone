@@ -38,11 +38,14 @@ pub enum PhoneEvent {
     SessionOpened { helper: Vec<u8> },
     UnknownHelperRejected { helper: Vec<u8> },
     Hello { app: String },
-    /// Post a notification; on tap, run the biometric, then call `approve` or `deny` with `id`.
+    /// Post a notification; on tap, run the biometric, then call `approve` or `deny` with `id`
+    /// (never used again, so a leftover approval can't answer another request).
     /// `icon`: the site's icon (PNG) if the browser sent one; display only.
     ApprovalRequested { id: u64, origin: String, username: Option<String>, icon: Option<Vec<u8>> },
+    /// Request `id` can't be answered any more (its connection is gone): close its approval screen.
+    RequestCancelled { id: u64 },
     Unpaired { helper: Vec<u8> },
-    /// Session is reset. Close the GATT connection to the helper.
+    /// Session is reset. Close the GATT connection it came in on.
     ChannelError { reason: String },
     /// Pairing succeeded: persist `helper` (32-byte public key) in the paired list.
     Paired { helper: Vec<u8> },
@@ -59,6 +62,7 @@ impl From<Ev> for PhoneEvent {
             Ev::UnknownHelperRejected { helper } => Self::UnknownHelperRejected { helper: helper.to_vec() },
             Ev::Hello { app } => Self::Hello { app },
             Ev::ApprovalRequested { id, origin, username, icon } => Self::ApprovalRequested { id, origin, username, icon },
+            Ev::RequestCancelled { id } => Self::RequestCancelled { id },
             Ev::Unpaired { helper } => Self::Unpaired { helper: helper.to_vec() },
             Ev::ChannelError(reason) => Self::ChannelError { reason },
             Ev::Paired { helper } => Self::Paired { helper: helper.to_vec() },
@@ -80,15 +84,18 @@ pub enum DenyReason {
 /// What the engine wants done after an input.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct Output {
-    /// Notify each of these on `RSP`, in order.
+    /// The connection this is about. Empty when it is about none in particular (nothing to send).
+    pub conn: String,
+    /// Notify `conn` of each of these on `RSP`, in order.
     pub send: Vec<Vec<u8>>,
     pub events: Vec<PhoneEvent>,
 }
 
-fn convert(o: otp_from_phone_proto::Output<Ev>) -> Output {
-    Output { send: o.send, events: o.events.into_iter().map(Into::into).collect() }
+fn convert(conn: String, o: otp_from_phone_proto::Output<Ev>) -> Output {
+    Output { conn, send: o.send, events: o.events.into_iter().map(Into::into).collect() }
 }
 
+/// The phone's side of every Bluetooth connection. `conn` names one: the central's address.
 #[derive(uniffi::Object)]
 pub struct Phone {
     inner: Mutex<PhoneEngine>,
@@ -114,19 +121,17 @@ impl Phone {
         self.public.clone()
     }
 
-    /// The user scanned a pairing QR and confirmed. Starts pairing mode (drops the current session).
+    /// The user scanned a pairing QR and confirmed. Starts pairing mode (drops every session).
     /// Call `cancel_pairing` after 120 s. Errors if `uri` is not a valid pairing link.
-    pub fn begin_pairing(&self, uri: String) -> Result<(), BridgeError> {
+    pub fn begin_pairing(&self, uri: String) -> Result<Output, BridgeError> {
         let offer = Offer::parse(&uri).map_err(fail)?;
-        self.inner.lock().unwrap().begin_pairing(offer.psk);
-        Ok(())
+        Ok(convert(String::new(), self.inner.lock().unwrap().begin_pairing(offer.psk)))
     }
 
     /// Replace the trusted-laptops list (after the user removes one in the UI).
-    pub fn set_paired_helpers(&self, helpers: Vec<Vec<u8>>) -> Result<(), BridgeError> {
+    pub fn set_paired_helpers(&self, helpers: Vec<Vec<u8>>) -> Result<Output, BridgeError> {
         let keys = helpers.iter().map(|k| key32(k)).collect::<Result<Vec<_>, _>>()?;
-        self.inner.lock().unwrap().set_paired_helpers(keys);
-        Ok(())
+        Ok(convert(String::new(), self.inner.lock().unwrap().set_paired_helpers(keys)))
     }
 
     pub fn cancel_pairing(&self) {
@@ -138,25 +143,36 @@ impl Phone {
     }
 
     /// Call from `onMtuChanged`.
-    pub fn set_mtu(&self, att_mtu: u32) {
-        self.inner.lock().unwrap().set_mtu(att_mtu as usize);
+    pub fn set_mtu(&self, conn: String, att_mtu: u32) -> Output {
+        let o = self.inner.lock().unwrap().set_mtu(&conn, att_mtu as usize);
+        convert(conn, o)
     }
 
-    pub fn is_ready(&self) -> bool {
-        self.inner.lock().unwrap().is_ready()
+    /// How many paired laptops are connected now.
+    pub fn connected_count(&self) -> u32 {
+        self.inner.lock().unwrap().ready_count() as u32
     }
 
-    /// Call when the GATT connection drops.
-    pub fn reset(&self) {
-        self.inner.lock().unwrap().reset();
+    /// Call when `conn` subscribes to `RSP`: a laptop does so at the start of every session.
+    pub fn restart(&self, conn: String) -> Output {
+        let o = self.inner.lock().unwrap().restart(&conn);
+        convert(conn, o)
+    }
+
+    /// Call when `conn` closes, or is given up on.
+    pub fn disconnected(&self, conn: String) -> Output {
+        let o = self.inner.lock().unwrap().disconnected(&conn);
+        convert(conn, o)
     }
 
     /// Call with the bytes of every write to `REQ`.
-    pub fn on_packet(&self, packet: Vec<u8>) -> Output {
-        convert(self.inner.lock().unwrap().on_packet(&packet))
+    pub fn on_packet(&self, conn: String, packet: Vec<u8>) -> Output {
+        let o = self.inner.lock().unwrap().on_packet(&conn, &packet);
+        convert(conn, o)
     }
 
-    /// Biometric succeeded: release the code. `multiple_accounts`: more than one account is linked to
+    /// Biometric succeeded: release the code to the laptop that asked. Errors, releasing nothing, if
+    /// request `id` is no longer waiting. `multiple_accounts`: more than one account is linked to
     /// this site (lets the extension offer to remember which one the user signs in with).
     pub fn approve(
         &self,
@@ -166,7 +182,7 @@ impl Phone {
         label: String,
         multiple_accounts: bool,
     ) -> Result<Output, BridgeError> {
-        self.inner.lock().unwrap().approve(id, &code, valid_until_ms, &label, multiple_accounts).map(convert).map_err(fail)
+        self.inner.lock().unwrap().approve(id, &code, valid_until_ms, &label, multiple_accounts).map(|(c, o)| convert(c, o)).map_err(fail)
     }
 
     /// Declined, biometric failed/cancelled, or the 60 s timer expired.
@@ -177,7 +193,7 @@ impl Phone {
             DenyReason::LockedOut => ErrorCode::LockedOut,
             DenyReason::NoMatch => ErrorCode::NoMatch,
         };
-        self.inner.lock().unwrap().deny(id, code).map(convert).map_err(fail)
+        self.inner.lock().unwrap().deny(id, code).map(|(c, o)| convert(c, o)).map_err(fail)
     }
 }
 
@@ -384,17 +400,19 @@ mod tests {
     use super::*;
     use otp_from_phone_proto::helper::{HelperEngine, HelperEvent};
 
+    const C: &str = "AA:BB:CC:DD:EE:FF";
+
     #[test]
     fn bridge_serves_a_full_request() {
         let mut helper =
             HelperEngine::new(dev::helper_keypair(), dev::phone_keypair().public(), "h");
         let phone = Phone::new_with_dev_keys("p".into());
-        phone.set_mtu(185);
+        phone.set_mtu(C.into(), 185);
         helper.set_mtu(185);
 
         let mut to_helper = Vec::new();
         for p in helper.start().unwrap() {
-            to_helper.extend(phone.on_packet(p).send);
+            to_helper.extend(phone.on_packet(C.into(), p).send);
         }
         let mut to_phone = Vec::new();
         for p in to_helper.drain(..) {
@@ -404,24 +422,26 @@ mod tests {
         // or the transport nonces fall out of step (that is the protocol working as designed).
         let mut hello_reply = Vec::new();
         for p in to_phone {
-            hello_reply.extend(phone.on_packet(p).send);
+            hello_reply.extend(phone.on_packet(C.into(), p).send);
         }
         for p in hello_reply {
             helper.on_packet(&p);
         }
-        assert!(phone.is_ready() && helper.is_ready());
+        assert!(phone.connected_count() == 1 && helper.is_ready());
 
-        let (id, pk) = helper.request_code("https://example.com", None).unwrap();
+        let (_, pk) = helper.request_code("https://example.com", None).unwrap();
         let mut asked = None;
         for p in pk {
-            for e in phone.on_packet(p).events {
+            for e in phone.on_packet(C.into(), p).events {
                 if let PhoneEvent::ApprovalRequested { id, origin, .. } = e {
                     asked = Some((id, origin));
                 }
             }
         }
-        assert_eq!(asked, Some((id, "https://example.com".to_string())));
+        let (id, origin) = asked.unwrap();
+        assert_eq!(origin, "https://example.com");
         let out = phone.approve(id, "123456".into(), 1, "dev".into(), false).unwrap();
+        assert_eq!(out.conn, C);
         let mut got = None;
         for p in out.send {
             for e in helper.on_packet(&p).events {
@@ -467,6 +487,8 @@ mod pairing_tests {
     use super::*;
     use otp_from_phone_proto::helper::{HelperEngine, HelperEvent};
 
+    const C: &str = "AA:BB:CC:DD:EE:FF";
+
     #[test]
     fn bridge_pairs_a_helper() {
         let hk = Keypair::generate().unwrap();
@@ -486,7 +508,7 @@ mod pairing_tests {
         for _ in 0..4 {
             let mut to_helper = vec![];
             for p in to_phone.drain(..) {
-                let o = phone.on_packet(p);
+                let o = phone.on_packet(C.into(), p);
                 to_helper.extend(o.send);
                 for e in o.events {
                     if let PhoneEvent::Paired { helper } = e {

@@ -29,11 +29,13 @@
             </intent-filter>
         </activity>
 
-        <!-- Opened by tapping the approval notification. Translucent, shows over the lockscreen. -->
+        <!-- Opened by tapping the approval notification. Translucent, shows over the lockscreen.
+             Every request gets a new instance (so not singleTop), and rotating the phone doesn't
+             recreate it: its fingerprint prompt must keep belonging to what it says. -->
         <activity
             android:name=".ApproveActivity"
             android:exported="false"
-            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection"
             android:excludeFromRecents="true"
             android:showWhenLocked="true"
             android:turnScreenOn="true"

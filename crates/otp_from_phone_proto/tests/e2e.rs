@@ -5,6 +5,8 @@ use otp_from_phone_proto::msg::ErrorCode;
 use otp_from_phone_proto::noise::{dev, Keypair};
 use otp_from_phone_proto::phone::{PhoneEngine, PhoneEvent};
 
+const C: &str = "conn"; // the BLE connection these tests use
+
 struct Rig {
     helper: HelperEngine,
     phone: PhoneEngine,
@@ -21,7 +23,7 @@ impl Rig {
         let mut phone = PhoneEngine::new(pk, vec![hk.public()], "phone-test");
         if let Some(m) = mtu {
             helper.set_mtu(m);
-            phone.set_mtu(m);
+            phone.set_mtu(C, m);
         }
         Rig { helper, phone, phone_events: vec![], helper_events: vec![], wire_to_phone: vec![] }
     }
@@ -33,7 +35,7 @@ impl Rig {
             let mut to_helper = Vec::new();
             for p in to_phone.drain(..) {
                 self.wire_to_phone.push(p.clone());
-                let o = self.phone.on_packet(&p);
+                let o = self.phone.on_packet(C, &p);
                 to_helper.extend(o.send);
                 self.phone_events.extend(o.events);
             }
@@ -56,6 +58,15 @@ impl Rig {
         self.pump_to_phone(m1);
     }
 
+    /// The phone's handle for the newest request (not the helper's id, which restarts per session).
+    fn asked(&self) -> u64 {
+        let ids = self.phone_events.iter().filter_map(|e| match e {
+            PhoneEvent::ApprovalRequested { id, .. } => Some(*id),
+            _ => None,
+        });
+        ids.last().expect("a request")
+    }
+
     fn deliver_to_helper(&mut self, packets: Vec<Vec<u8>>) {
         for p in packets {
             let o = self.helper.on_packet(&p);
@@ -75,7 +86,7 @@ fn full_get_code_flow_at_every_mtu() {
     for mtu in MTUS {
         let mut r = Rig::new(mtu);
         r.connect();
-        assert!(r.helper.is_ready() && r.phone.is_ready(), "mtu {mtu:?}");
+        assert!(r.helper.is_ready() && r.phone.is_ready(C), "mtu {mtu:?}");
         assert!(r.helper_events.contains(&HelperEvent::Ready));
         assert!(r.helper_events.iter().any(|e| matches!(e, HelperEvent::Hello { app } if app == "phone-test")));
         assert!(r.phone_events.iter().any(|e| matches!(e, PhoneEvent::Hello { app } if app == "helper-test")));
@@ -83,16 +94,17 @@ fn full_get_code_flow_at_every_mtu() {
         let (id, pk) = r.helper.request_code("https://example.com", Some("alice")).unwrap();
         r.pump_to_phone(pk);
         let ask = r.phone_events.iter().find_map(|e| match e {
-            PhoneEvent::ApprovalRequested { id, origin, username, .. } => Some((*id, origin.clone(), username.clone())),
+            PhoneEvent::ApprovalRequested { origin, username, .. } => Some((origin.clone(), username.clone())),
             _ => None,
         });
-        assert_eq!(ask, Some((id, "https://example.com".to_string(), Some("alice".to_string()))));
+        assert_eq!(ask, Some(("https://example.com".to_string(), Some("alice".to_string()))));
         assert!(r.phone_events.iter().all(|e| !matches!(e, PhoneEvent::ApprovalRequested { icon: Some(_), .. })));
 
         // Nothing is released until the host approves.
         assert!(!r.helper_events.iter().any(|e| matches!(e, HelperEvent::Code { .. })));
 
-        let out = r.phone.approve(id, "123456", 1_700_000_030_000, "alice@example.com", true).unwrap();
+        let (conn, out) = r.phone.approve(r.asked(), "123456", 1_700_000_030_000, "alice@example.com", true).unwrap();
+        assert_eq!(conn, C);
         r.deliver_to_helper(out.send);
         assert!(r.helper_events.contains(&HelperEvent::Code {
             id,
@@ -111,7 +123,7 @@ fn deny_and_timeout_codes_reach_helper() {
         r.connect();
         let (id, pk) = r.helper.request_code("https://example.com", None).unwrap();
         r.pump_to_phone(pk);
-        let out = r.phone.deny(id, code).unwrap();
+        let (_, out) = r.phone.deny(r.asked(), code).unwrap();
         r.deliver_to_helper(out.send);
         assert!(r.helper_events.iter().any(|e| matches!(e, HelperEvent::Error { id: i, code: c, .. } if *i == id && *c == code)));
     }
@@ -121,16 +133,17 @@ fn deny_and_timeout_codes_reach_helper() {
 fn second_request_while_pending_gets_busy() {
     let mut r = Rig::new(Some(247));
     r.connect();
-    let (id1, p1) = r.helper.request_code("https://a.example", None).unwrap();
+    let (_, p1) = r.helper.request_code("https://a.example", None).unwrap();
     r.pump_to_phone(p1);
+    let first = r.asked();
     let (id2, p2) = r.helper.request_code("https://b.example", None).unwrap();
     r.pump_to_phone(p2);
     assert!(r.helper_events.iter().any(|e| matches!(e, HelperEvent::Error { id, code: ErrorCode::Busy, .. } if *id == id2)));
     // The first is still approvable.
-    assert!(r.phone.approve(id1, "000000", 0, "x", false).is_ok());
+    assert!(r.phone.approve(first, "000000", 0, "x", false).is_ok());
     // Approving twice, or an unknown id, is refused.
-    assert!(r.phone.approve(id1, "000000", 0, "x", false).is_err());
-    assert!(r.phone.deny(999, ErrorCode::Denied).is_err());
+    assert!(r.phone.approve(first, "000000", 0, "x", false).is_err());
+    assert!(r.phone.deny(first + 999, ErrorCode::Denied).is_err());
 }
 
 #[test]
@@ -151,14 +164,14 @@ fn unknown_helper_gets_no_reply() {
     let mut phone = PhoneEngine::new(phone_keys, vec![dev::helper_keypair().public()], "p");
     let mut sent = 0;
     for p in helper.start().unwrap() {
-        let o = phone.on_packet(&p);
+        let o = phone.on_packet(C, &p);
         sent += o.send.len();
         if !o.events.is_empty() {
             assert_eq!(o.events, vec![PhoneEvent::UnknownHelperRejected { helper: stranger.public() }]);
         }
     }
     assert_eq!(sent, 0, "phone must stay silent");
-    assert!(!phone.is_ready());
+    assert!(!phone.is_ready(C));
 }
 
 #[test]
@@ -169,10 +182,10 @@ fn wrong_phone_key_is_silent_failure() {
     let mut helper = HelperEngine::new(hk.clone(), dev::phone_keypair().public(), "h");
     let mut phone = PhoneEngine::new(imposter, vec![hk.public()], "p");
     for p in helper.start().unwrap() {
-        let o = phone.on_packet(&p);
+        let o = phone.on_packet(C, &p);
         assert!(o.send.is_empty());
     }
-    assert!(!phone.is_ready());
+    assert!(!phone.is_ready(C));
 }
 
 #[test]
@@ -181,13 +194,14 @@ fn replayed_request_kills_the_session() {
     r.connect();
     let (_id, p) = r.helper.request_code("https://example.com", None).unwrap();
     r.pump_to_phone(p.clone());
-    assert!(r.phone.is_ready());
+    assert!(r.phone.is_ready(C));
     // Attacker replays the captured get_code.
     let before = r.phone_events.len();
-    let o = r.phone.on_packet(&p[0]);
+    let o = r.phone.on_packet(C, &p[0]);
     assert!(o.send.is_empty());
-    assert!(matches!(o.events.as_slice(), [PhoneEvent::ChannelError(_)]));
-    assert!(!r.phone.is_ready());
+    let id = r.asked();
+    assert!(matches!(o.events.as_slice(), [PhoneEvent::RequestCancelled { id: i }, PhoneEvent::ChannelError(_)] if *i == id));
+    assert!(!r.phone.is_ready(C));
     assert_eq!(r.phone_events.len(), before);
 }
 
@@ -201,11 +215,11 @@ fn tampered_packet_kills_the_session() {
     p[last][n] ^= 0x01;
     let mut errored = false;
     for pk in p {
-        let o = r.phone.on_packet(&pk);
+        let o = r.phone.on_packet(C, &pk);
         errored |= o.events.iter().any(|e| matches!(e, PhoneEvent::ChannelError(_)));
     }
     assert!(errored);
-    assert!(!r.phone.is_ready());
+    assert!(!r.phone.is_ready(C));
 }
 
 #[test]
@@ -217,16 +231,16 @@ fn reconnect_gets_fresh_session_and_clears_pending() {
     let first_connect_wire = r.wire_to_phone[0].clone();
 
     // Link drops; both sides restart.
-    r.phone.reset();
+    r.phone.disconnected(C);
     r.helper_events.clear();
     r.connect();
-    assert!(r.phone.is_ready() && r.helper.is_ready());
+    assert!(r.phone.is_ready(C) && r.helper.is_ready());
     // Pending request from the dead session is gone, so a new one is not "busy".
     let (_id2, p) = r.helper.request_code("https://example.com", None).unwrap();
     r.pump_to_phone(p);
     assert!(!r.helper_events.iter().any(|e| matches!(e, HelperEvent::Error { code: ErrorCode::Busy, .. })));
     // Replaying the old handshake message 1 onto the new session is garbage, not a new session.
-    let o = r.phone.on_packet(&first_connect_wire);
+    let o = r.phone.on_packet(C, &first_connect_wire);
     assert!(o.send.is_empty());
 }
 
@@ -237,7 +251,7 @@ fn unpair_from_helper_resets_phone() {
     let p = r.helper.unpair().unwrap();
     r.pump_to_phone(p);
     assert!(r.phone_events.iter().any(|e| matches!(e, PhoneEvent::Unpaired { .. })));
-    assert!(!r.phone.is_ready());
+    assert!(!r.phone.is_ready(C));
 }
 
 /// A hand-driven helper: lets tests send arbitrary (even malformed) plaintext through the real
@@ -255,7 +269,7 @@ impl RawHelper {
         let m1 = hs.write_message(b"").unwrap();
         let mut reply = Vec::new();
         for p in fragment(&m1, 20).unwrap() {
-            reply.extend(phone.on_packet(&p).send);
+            reply.extend(phone.on_packet(C, &p).send);
         }
         let mut r = Reassembler::new();
         let mut m2 = None;
@@ -272,7 +286,7 @@ impl RawHelper {
         let ct = self.t.encrypt(cbor).unwrap();
         let (mut resp, mut events) = (Vec::new(), Vec::new());
         for p in fragment(&ct, 20).unwrap() {
-            let o = phone.on_packet(&p);
+            let o = phone.on_packet(C, &p);
             resp.extend(o.send);
             events.extend(o.events);
         }
@@ -305,7 +319,7 @@ fn unsupported_message_type_gets_error_and_session_survives() {
     let mut h = RawHelper::connect(&mut phone);
     let (m, _) = h.send(&mut phone, &cbor_map(&[("t", txt("teleport")), ("id", 42.into())]));
     assert_eq!(m, Some(Message::Error { id: 42, code: ErrorCode::Unsupported, message: None }));
-    assert!(phone.is_ready());
+    assert!(phone.is_ready(C));
 }
 
 #[test]
@@ -316,7 +330,7 @@ fn phone_rejects_non_https_origin_itself() {
     for origin in ["http://example.com", "example.com", "javascript:alert(1)", ""] {
         let (m, ev) = h.send(&mut phone, &cbor_map(&[("t", txt("get_code")), ("id", 7.into()), ("origin", txt(origin))]));
         assert!(matches!(m, Some(Message::Error { id: 7, code: ErrorCode::Malformed, .. })), "{origin}");
-        assert!(ev.is_empty(), "no approval UI for {origin}");
+        assert!(!ev.iter().any(|e| matches!(e, PhoneEvent::ApprovalRequested { .. })), "no approval UI for {origin}");
     }
 }
 
@@ -328,7 +342,7 @@ fn malformed_message_gets_error_and_session_survives() {
     // get_code without origin
     let (m, _) = h.send(&mut phone, &cbor_map(&[("t", txt("get_code")), ("id", 3.into())]));
     assert_eq!(m, Some(Message::Error { id: 3, code: ErrorCode::Malformed, message: None }));
-    assert!(phone.is_ready());
+    assert!(phone.is_ready(C));
 }
 
 #[test]

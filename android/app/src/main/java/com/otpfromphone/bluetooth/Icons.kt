@@ -10,8 +10,8 @@ import java.io.File
 
 /**
  * Site icons, one per registrable domain, sent by the browser extension from Chrome's favicon
- * cache. Display only (the codes list and the approval screen's account picker): never used to decide anything, and never shown on the
- * "new site" confirmation, where a look-alike site could borrow a real site's icon.
+ * cache. Display only (the codes list and the approval screen's account picker): never used to decide
+ * anything, and never shown for the requesting site, as a look-alike site could borrow a real one's icon.
  *
  * Kept only for sites you approved a code for, so every stored icon belongs to one of your accounts.
  */

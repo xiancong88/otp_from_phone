@@ -5,6 +5,8 @@ use otp_from_phone_proto::noise::Keypair;
 use otp_from_phone_proto::pairing::Offer;
 use otp_from_phone_proto::phone::{PhoneEngine, PhoneEvent};
 
+const C: &str = "conn"; // the BLE connection these tests use
+
 /// Pump packets both ways until the link is quiet.
 fn run(
     helper: &mut HelperEngine,
@@ -16,7 +18,7 @@ fn run(
     let mut to_helper: Vec<Vec<u8>> = vec![];
     loop {
         for p in to_phone.drain(..) {
-            let o = phone.on_packet(&p);
+            let o = phone.on_packet(C, &p);
             to_helper.extend(o.send);
             pev.extend(o.events);
         }
@@ -64,7 +66,7 @@ fn pair_then_reconnect_with_ik_at_every_mtu() {
         let mut phone = w.phone();
         let mut helper = w.pairing_helper(offer.psk);
         if let Some(m) = mtu {
-            phone.set_mtu(m);
+            phone.set_mtu(C, m);
             helper.set_mtu(m);
         }
         phone.begin_pairing(offer.psk);
@@ -74,13 +76,13 @@ fn pair_then_reconnect_with_ik_at_every_mtu() {
         let (hev, pev) = run(&mut helper, &mut phone, first);
         assert!(hev.contains(&HelperEvent::Paired { phone: w.pk.public() }), "{mtu:?}");
         assert!(pev.contains(&PhoneEvent::Paired { helper: w.hk.public() }));
-        assert!(helper.is_ready() && phone.is_ready());
+        assert!(helper.is_ready() && phone.is_ready(C));
         assert!(!phone.is_pairing(), "pairing mode must end on success");
         // The paired session is already usable.
         assert!(pev.iter().any(|e| matches!(e, PhoneEvent::Hello { .. })));
 
         // Reconnect later: normal IK handshake with the keys learned during pairing.
-        phone.reset();
+        phone.disconnected(C);
         let mut helper2 = w.paired_helper();
         if let Some(m) = mtu {
             helper2.set_mtu(m);
@@ -90,9 +92,9 @@ fn pair_then_reconnect_with_ik_at_every_mtu() {
         assert!(hev.contains(&HelperEvent::Ready), "{mtu:?}");
         assert!(pev.contains(&PhoneEvent::SessionOpened { helper: w.hk.public() }));
 
-        let (id, p) = helper2.request_code("https://example.com", None).unwrap();
+        let (_, p) = helper2.request_code("https://example.com", None).unwrap();
         let (_, pev) = run(&mut helper2, &mut phone, p);
-        assert!(pev.iter().any(|e| matches!(e, PhoneEvent::ApprovalRequested { id: i, .. } if *i == id)));
+        assert!(pev.iter().any(|e| matches!(e, PhoneEvent::ApprovalRequested { .. })));
     }
 }
 
@@ -105,7 +107,7 @@ fn unpaired_phone_refuses_ik_when_not_in_pairing_mode() {
     let (hev, pev) = run(&mut helper, &mut phone, first);
     assert!(hev.is_empty(), "phone must be silent");
     assert!(pev.contains(&PhoneEvent::UnknownHelperRejected { helper: w.hk.public() }));
-    assert!(!phone.is_ready());
+    assert!(!phone.is_ready(C));
 }
 
 #[test]
@@ -119,13 +121,13 @@ fn wrong_psk_three_strikes_then_pairing_closes() {
         let mut helper = w.pairing_helper([9u8; 32]); // attacker/typo: wrong PSK
         let first = helper.start().unwrap();
         let (hev, pev) = run(&mut helper, &mut phone, first);
-        assert!(!phone.is_ready());
+        assert!(!phone.is_ready(C));
         assert!(pev.contains(&PhoneEvent::PairingAttemptFailed { remaining: 3 - attempt }), "attempt {attempt}");
         assert!(pev.iter().any(|e| matches!(e, PhoneEvent::ChannelError(_))));
         // The helper may think its handshake finished, but must never report Paired: the phone
         // rejected message 3 and stays silent, so there is no confirmation to wait for.
         assert!(!hev.iter().any(|e| matches!(e, HelperEvent::Paired { .. })), "must not persist a key");
-        phone.reset(); // the host drops the connection after each failure
+        phone.disconnected(C); // the host drops the connection after each failure
     }
     assert!(!phone.is_pairing(), "closed after 3 failures");
 
@@ -133,7 +135,7 @@ fn wrong_psk_three_strikes_then_pairing_closes() {
     let mut helper = w.pairing_helper(real.psk);
     let first = helper.start().unwrap();
     let (_, _pev) = run(&mut helper, &mut phone, first);
-    assert!(!phone.is_ready());
+    assert!(!phone.is_ready(C));
 }
 
 #[test]
@@ -145,7 +147,7 @@ fn failed_attempts_do_not_stop_a_correct_one_inside_the_budget() {
     let mut bad = w.pairing_helper([1u8; 32]);
     let first = bad.start().unwrap();
     run(&mut bad, &mut phone, first);
-    phone.reset();
+    phone.disconnected(C);
     let mut good = w.pairing_helper(real.psk);
     let first = good.start().unwrap();
     let (hev, _) = run(&mut good, &mut phone, first);
@@ -161,15 +163,15 @@ fn psk_is_single_use() {
     let mut helper = w.pairing_helper(offer.psk);
     let first = helper.start().unwrap();
     run(&mut helper, &mut phone, first);
-    assert!(phone.is_ready());
+    assert!(phone.is_ready(C));
 
     // A second laptop replays the same QR secret afterwards.
-    phone.reset();
+    phone.disconnected(C);
     let other = Keypair::generate().unwrap();
     let mut thief = HelperEngine::new_pairing(other, offer.psk, "thief");
     let first = thief.start().unwrap();
     let (hev, _) = run(&mut thief, &mut phone, first);
-    assert!(!phone.is_ready());
+    assert!(!phone.is_ready(C));
     assert!(!hev.iter().any(|e| matches!(e, HelperEvent::Paired { .. })));
 }
 
@@ -184,7 +186,7 @@ fn expiry_cancels_pairing() {
     let mut helper = w.pairing_helper(offer.psk);
     let first = helper.start().unwrap();
     let (hev, _) = run(&mut helper, &mut phone, first);
-    assert!(!phone.is_ready());
+    assert!(!phone.is_ready(C));
     assert!(!hev.iter().any(|e| matches!(e, HelperEvent::Paired { .. })));
 }
 
@@ -200,9 +202,9 @@ fn paired_helper_connecting_during_pairing_mode_is_not_a_failed_attempt() {
     let mut old = w.paired_helper();
     let first = old.start().unwrap();
     let (_, pev) = run(&mut old, &mut phone, first);
-    assert!(!phone.is_ready());
+    assert!(!phone.is_ready(C));
     assert!(!pev.iter().any(|e| matches!(e, PhoneEvent::PairingAttemptFailed { .. })));
-    phone.reset();
+    phone.disconnected(C);
 
     // Pairing the second laptop still works, with its full budget intact.
     let w2 = Keypair::generate().unwrap();
@@ -240,7 +242,7 @@ fn begin_pairing_drops_the_current_session() {
     let mut helper = w.paired_helper();
     let first = helper.start().unwrap();
     run(&mut helper, &mut phone, first);
-    assert!(phone.is_ready());
+    assert!(phone.is_ready(C));
     phone.begin_pairing([5u8; 32]);
-    assert!(!phone.is_ready());
+    assert!(!phone.is_ready(C));
 }

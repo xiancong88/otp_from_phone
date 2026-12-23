@@ -38,6 +38,9 @@ import java.util.UUID
  *   REQ (write)  -> Phone.onPacket()  (all framing, Noise and CBOR live in the Rust crate)
  *   RSP (notify) <- packets the engine asks us to send
  *
+ * Several centrals can be connected at once: other paired computers, and anyone in range. Each has
+ * its own [Link] and its own session in the engine, so none can disturb another's.
+ *
  * get_code raises ApprovalRequested -> high-priority notification -> tap -> ApproveActivity ->
  * account choice + BiometricPrompt (which unlocks the account's secret) -> approve()/deny(). The
  * TOTP code is computed here at release time.
@@ -74,10 +77,17 @@ class GattService : Service() {
     private var gattServer: BluetoothGattServer? = null
     private var advertiser: BluetoothLeAdvertiser? = null
     private var rsp: BluetoothGattCharacteristic? = null
-    @Volatile private var central: BluetoothDevice? = null
 
-    private val sendQueue = ArrayDeque<ByteArray>()
-    private var sending = false
+    /** One central's connection, and what is waiting to be sent to it. */
+    private class Link(val device: BluetoothDevice) {
+        val queue = ArrayDeque<ByteArray>()
+        var sending = false
+    }
+
+    /** By Bluetooth address, which is also the engine's name for the connection. Its lock guards every link. */
+    private val links = HashMap<String, Link>()
+
+    /** Requests waiting for the user, and when they came in. Main thread only, like [requestIcons]. */
     private val requestedAt = HashMap<Long, Long>()
     /** Site icons that came with pending requests, kept if the request is approved. */
     private val requestIcons = HashMap<Long, ByteArray>()
@@ -202,10 +212,8 @@ class GattService : Service() {
         gattServer?.close()
         gattServer = null
         rsp = null
-        central = null
-        phone.reset()
-        synchronized(sendQueue) { sendQueue.clear(); sending = false }
-        main.post { cancelAllApprovals() }
+        val open = synchronized(links) { links.keys.toList().also { links.clear() } }
+        open.forEach { conn -> engine { phone.disconnected(conn) } }
         if (updateStatus) setStatus("Bluetooth is off. Turn it on to receive code requests.", Health.PROBLEM)
     }
 
@@ -227,7 +235,7 @@ class GattService : Service() {
     private val advertiseCallback = object : AdvertiseCallback() {
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
             UiLog.d("Advertising started")
-            if (central == null) setStatus("Ready. Waiting for your computer.", Health.READY)
+            showLinkStatus()
         }
 
         override fun onStartFailure(errorCode: Int) {
@@ -245,26 +253,24 @@ class GattService : Service() {
         }
 
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
+            val conn = device.address
+            // Either way, what we knew about this address belongs to an earlier connection.
+            synchronized(links) { links.remove(conn) }
+            engine { phone.disconnected(conn) }
             if (newState == BluetoothProfile.STATE_CONNECTED) {
-                central = device
-                UiLog.d("CONNECTED ${device.address} (gatt status $status)")
-                // Connecting ends (legacy) advertising. Keep advertising anyway, so a half-dead
-                // link (see dropLink) can never hide the phone from the computer's next attempt.
-                startAdvertising()
+                UiLog.d("CONNECTED $conn (gatt status $status)")
             } else {
-                UiLog.d("DISCONNECTED ${device.address} (gatt status $status; 8=timeout, 19=peer terminated, 22=local host terminated, 133=error)")
-                central = null
-                phone.reset()
-                setStatus("Ready. Waiting for your computer.", Health.READY)
-                synchronized(sendQueue) { sendQueue.clear(); sending = false }
-                main.post { cancelAllApprovals() }
-                startAdvertising() // some stacks stop advertising on connect
+                UiLog.d("DISCONNECTED $conn (gatt status $status; 8=timeout, 19=peer terminated, 22=local host terminated, 133=error)")
             }
+            showLinkStatus()
+            // Connecting ends (legacy) advertising. Keep advertising anyway: another computer may
+            // want to connect, and a half-dead link (see dropLink) must not hide the phone.
+            startAdvertising()
         }
 
         override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
             UiLog.d("MTU = $mtu")
-            phone.setMtu(mtu.toUInt())
+            engine { phone.setMtu(device.address, mtu.toUInt()) }
         }
 
         override fun onDescriptorWriteRequest(
@@ -278,11 +284,10 @@ class GattService : Service() {
             // got a DISCONNECTED (Windows can reuse the link, e.g. right after pairing), start fresh
             // now; otherwise the new handshake is read against the old session's keys, fails, and
             // the computer only gets through after a timeout and retry.
-            val hadSession = phone.isReady()
-            central = device
-            phone.reset()
-            synchronized(sendQueue) { sendQueue.clear(); sending = false }
-            if (hadSession) main.post { cancelAllApprovals() }
+            val conn = device.address
+            synchronized(links) { links[conn] = Link(device) }
+            engine { phone.restart(conn) }
+            showLinkStatus()
             UiLog.d("RSP notifications subscribed (new session)")
         }
 
@@ -299,37 +304,45 @@ class GattService : Service() {
                 )
             }
             if (ok) {
-                // Whoever writes is the computer we talk to, even on a link we had given up on.
-                if (central != device) central = device
-                process(phone.onPacket(value))
+                // Answer whoever writes, even on a link we had given up on.
+                val conn = device.address
+                synchronized(links) { links.getOrPut(conn) { Link(device) } }
+                engine { phone.onPacket(conn, value) }
             }
         }
 
         override fun onNotificationSent(device: BluetoothDevice, status: Int) {
-            synchronized(sendQueue) { sending = false }
-            pump()
+            synchronized(links) {
+                links[device.address]?.let { it.sending = false; pump(it) }
+            }
         }
     }
 
     // ---- engine <-> BLE ------------------------------------------------------------------
 
-    private fun process(out: Output) {
-        out.send.forEach { enqueue(it) }
-        out.events.forEach { onEvent(it) }
+    /**
+     * Make one engine call and act on its output. Queued under the lock the call was made in, so
+     * packets leave in the order they were encrypted: the channel accepts no other.
+     */
+    private fun engine(call: () -> Output) {
+        val out = synchronized(links) {
+            call().also { o -> links[o.conn]?.let { it.queue.addAll(o.send); pump(it) } }
+        }
+        out.events.forEach { onEvent(out.conn, it) }
     }
 
-    private fun onEvent(e: PhoneEvent) {
+    private fun onEvent(conn: String, e: PhoneEvent) {
         when (e) {
             is PhoneEvent.SessionOpened -> {
-                UiLog.d("Noise session opened")
-                setStatus("Connected to your computer.", Health.CONNECTED)
+                UiLog.d("Noise session opened with ${Vault.fingerprint(e.helper)}")
+                showLinkStatus()
             }
             is PhoneEvent.Hello -> UiLog.d("hello from helper ${e.app}")
             is PhoneEvent.UnknownHelperRejected -> UiLog.d("unknown helper rejected (silent)")
             is PhoneEvent.Unpaired -> {
                 Vault.removeHelper(this, e.helper)
                 UiLog.d("laptop ${Vault.fingerprint(e.helper)} unpaired and removed")
-                dropLink()
+                dropLink(conn)
             }
             is PhoneEvent.Paired -> {
                 // Persist first: the engine already trusts this key for the rest of this process.
@@ -344,7 +357,11 @@ class GattService : Service() {
             }
             is PhoneEvent.ChannelError -> {
                 UiLog.d("channel error: ${e.reason}; dropping connection")
-                dropLink()
+                dropLink(conn)
+            }
+            is PhoneEvent.RequestCancelled -> main.post {
+                UiLog.d("get_code #${e.id} cancelled: its connection is gone")
+                closeRequest(e.id.toLong())
             }
             is PhoneEvent.ApprovalRequested -> {
                 val id = e.id.toLong()
@@ -359,54 +376,53 @@ class GattService : Service() {
                         return@post
                     }
                     showApprovalNotification(id, e.origin, e.username)
-                    main.postDelayed({ if (requestedAt.containsKey(id)) deny(id, DenyReason.TIMEOUT) }, APPROVAL_TIMEOUT_MS)
+                    main.postDelayed({ deny(id, DenyReason.TIMEOUT) }, APPROVAL_TIMEOUT_MS)
                 }
             }
         }
     }
 
-    private fun enqueue(packet: ByteArray) {
-        synchronized(sendQueue) { sendQueue.add(packet) }
-        pump()
-    }
-
-    /** One notification in flight at a time; the next goes out from onNotificationSent. */
-    private fun pump() {
+    /** One notification in flight at a time per link; the next goes out from onNotificationSent. Call with [links] locked. */
+    private fun pump(link: Link) {
         val server = gattServer ?: return
-        val dev = central ?: return
         val ch = rsp ?: return
-        val packet: ByteArray
-        synchronized(sendQueue) {
-            if (sending || sendQueue.isEmpty()) return
-            packet = sendQueue.removeFirst()
-            sending = true
-        }
+        if (link.sending) return
+        val packet = link.queue.pollFirst() ?: return
+        link.sending = true
         val ok = if (Build.VERSION.SDK_INT >= 33) {
-            server.notifyCharacteristicChanged(dev, ch, false, packet) == BluetoothStatusCodes.SUCCESS
+            server.notifyCharacteristicChanged(link.device, ch, false, packet) == BluetoothStatusCodes.SUCCESS
         } else {
             @Suppress("DEPRECATION")
-            run { ch.value = packet; server.notifyCharacteristicChanged(dev, ch, false) }
+            run { ch.value = packet; server.notifyCharacteristicChanged(link.device, ch, false) }
         }
         if (!ok) {
-            synchronized(sendQueue) { sending = false }
+            link.sending = false
             UiLog.d("notify failed")
         }
     }
 
+    private fun showLinkStatus() {
+        if (gattServer == null) return // Bluetooth is off, and the status says so
+        when (val n = phone.connectedCount().toInt()) {
+            0 -> setStatus("Ready. Waiting for your computer.", Health.READY)
+            1 -> setStatus("Connected to your computer.", Health.CONNECTED)
+            else -> setStatus("Connected to $n computers.", Health.CONNECTED)
+        }
+    }
+
     /**
-     * End the current session ourselves. cancelConnection() often never produces a DISCONNECTED
-     * callback for a connection the computer opened, so don't wait for one: forget the link now and
-     * keep advertising, or the phone stays invisible and every later attempt fails.
+     * End one connection ourselves. cancelConnection() often never produces a DISCONNECTED callback
+     * for a connection the computer opened, so don't wait for one: forget the session now and keep
+     * advertising, or the phone stays invisible and every later attempt fails.
      */
-    private fun dropLink() {
-        central?.let { gattServer?.cancelConnection(it) }
-        central = null
-        phone.reset()
-        synchronized(sendQueue) { sendQueue.clear(); sending = false }
-        main.post { cancelAllApprovals() }
-        setStatus("Ready. Waiting for your computer.", Health.READY)
+    private fun dropLink(conn: String) {
+        synchronized(links) { links.remove(conn) }?.let { gattServer?.cancelConnection(it.device) }
+        engine { phone.restart(conn) } // not disconnected(): if the computer stays on, its MTU still holds
+        showLinkStatus()
         startAdvertising()
     }
+
+    private fun dropAllLinks() = synchronized(links) { links.keys.toList() }.forEach { dropLink(it) }
 
     // ---- pairing -------------------------------------------------------------------------
 
@@ -421,8 +437,8 @@ class GattService : Service() {
      */
     fun beginPairing(uri: String): String? {
         return try {
-            phone.beginPairing(uri) // throws on a bad code, before anything is dropped
-            dropLink() // pairing replaces any current session (pairing mode survives the reset)
+            engine { phone.beginPairing(uri) } // throws on a bad code, before anything is dropped
+            dropAllLinks() // pairing replaces every current session (pairing mode survives this)
             main.removeCallbacks(pairingTimeout)
             main.postDelayed(pairingTimeout, PAIRING_WINDOW_MS)
             UiLog.d("PAIRING MODE open for 120 s: the computer connects by itself within a few seconds")
@@ -433,10 +449,10 @@ class GattService : Service() {
         }
     }
 
-    /** Re-read the paired list from the Vault (after "forget" in the UI). Also drops the session. */
+    /** Re-read the paired list from the Vault (after "forget" in the UI). Also drops the sessions. */
     fun reloadPairedHelpers() {
-        phone.setPairedHelpers(Vault.pairedHelpers(this))
-        dropLink()
+        engine { phone.setPairedHelpers(Vault.pairedHelpers(this)) }
+        dropAllLinks()
         UiLog.d("paired list reloaded: ${Vault.pairedHelpers(this).size} laptop(s)")
     }
 
@@ -504,45 +520,47 @@ class GattService : Service() {
         ).acquire(5_000)
     }
 
-    private fun cancelAllApprovals() {
-        val nm = getSystemService(NotificationManager::class.java)
-        requestedAt.keys.forEach { nm.cancel(notifId(it)) }
-        requestedAt.clear()
-        requestIcons.clear()
+    /** Request `id` still waits for the user. Main thread. */
+    fun isWaiting(id: Long) = requestedAt.containsKey(id)
+
+    /** Request `id` is over (answered, expired, or its connection is gone): take down everything that shows it. */
+    private fun closeRequest(id: Long) {
+        requestedAt.remove(id)
+        requestIcons.remove(id)
+        getSystemService(NotificationManager::class.java).cancel(notifId(id))
+        ApproveActivity.close(id)
     }
 
     /**
-     * Called by ApproveActivity once BiometricPrompt opened the account's secret (this copies it;
-     * the caller wipes its own). The code is computed at release time; with under 2 s left in the
-     * period it waits for the next one, so the code isn't stale on arrival.
+     * Called by ApproveActivity once the user approved request `id` and the account's secret is open
+     * (this copies it; the caller wipes its own). False, sending nothing, if the request is over.
+     *
+     * The code is computed at release time; with under 2 s left in the period it waits for the next
+     * one, so the code isn't stale on arrival.
      */
-    /** Keep the icon that came with request `id` as `site`'s icon (called when it is approved). */
-    fun keepIcon(id: Long, site: String) {
-        requestIcons.remove(id)?.let { Icons.save(this, site, it) }
-    }
-
-    fun approve(id: Long, secret: ByteArray, account: Account, multipleOnSite: Boolean) {
+    fun approve(id: Long, site: String, secret: ByteArray, account: Account, multipleOnSite: Boolean): Boolean {
+        val t0 = requestedAt[id] ?: return false
+        requestIcons[id]?.let { Icons.save(this, site, it) }
+        closeRequest(id) // answered from here on: the 60 s timeout no longer applies
         val s = secret.copyOf()
         val periodMs = account.period * 1000L
         val left = periodMs - System.currentTimeMillis() % periodMs
         val wait = if (left < MIN_VALIDITY_MS) left + 50 else 0L
         main.postDelayed({
             try {
-                val t0 = requestedAt.remove(id)
-                getSystemService(NotificationManager::class.java).cancel(notifId(id))
                 val code = totpCode(
                     s, account.algorithm, account.digits.toUInt(), account.period.toUInt(),
                     System.currentTimeMillis().toULong(),
                 )
-                process(phone.approve(id.toULong(), code.code, code.validUntilMs, account.label, multipleOnSite))
-                val dt = t0?.let { SystemClock.elapsedRealtime() - it }
-                UiLog.d("code released for #$id: ${account.label} (${dt} ms after request)")
+                engine { phone.approve(id.toULong(), code.code, code.validUntilMs, account.label, multipleOnSite) }
+                UiLog.d("code released for #$id: ${account.label} (${SystemClock.elapsedRealtime() - t0} ms after request)")
             } catch (e: Exception) {
                 UiLog.d("approve #$id failed: ${e.message}")
             } finally {
                 s.fill(0)
             }
         }, wait)
+        return true
     }
 
     private fun showNoAccountsNotification() {
@@ -562,11 +580,10 @@ class GattService : Service() {
     /** Declined, biometric failed/cancelled, locked out, or 60 s timeout. */
     fun deny(id: Long, reason: DenyReason) {
         main.post {
-            requestIcons.remove(id)
-            if (requestedAt.remove(id) == null) return@post
-            getSystemService(NotificationManager::class.java).cancel(notifId(id))
+            if (!isWaiting(id)) return@post
+            closeRequest(id)
             try {
-                process(phone.deny(id.toULong(), reason))
+                engine { phone.deny(id.toULong(), reason) }
                 UiLog.d("denied #$id ($reason)")
             } catch (e: Exception) {
                 UiLog.d("deny #$id failed: ${e.message}")
