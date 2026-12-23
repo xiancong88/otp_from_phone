@@ -127,7 +127,7 @@ impl HelperEngine {
                         self.state = State::Ready(Link::new(t));
                         out.events.push(HelperEvent::Ready);
                         let id = self.alloc_id();
-                        let hello = Message::Hello { id, proto: PROTO_VERSION, app: self.app.clone() };
+                        let hello = Message::Hello { id, proto: PROTO_VERSION, app: self.app.clone(), mtu: None };
                         self.seal_into(&hello, &mut out);
                     }
                     _ => out.events.push(HelperEvent::ChannelError("phone key mismatch".into())),
@@ -154,7 +154,7 @@ impl HelperEngine {
                         self.state = State::Ready(Link::new(t));
                         out.events.push(HelperEvent::Ready);
                         let id = self.alloc_id();
-                        let hello = Message::Hello { id, proto: PROTO_VERSION, app: self.app.clone() };
+                        let hello = Message::Hello { id, proto: PROTO_VERSION, app: self.app.clone(), mtu: None };
                         self.seal_into(&hello, &mut out);
                     }
                     _ => out.events.push(HelperEvent::ChannelError("pairing failed".into())),
@@ -171,7 +171,13 @@ impl HelperEngine {
                             out.events.push(HelperEvent::Paired { phone });
                         }
                         let ev = match m {
-                            Message::Hello { app, .. } => HelperEvent::Hello { app },
+                            Message::Hello { app, mtu, .. } => {
+                                // Unless the host knows better: larger packets from here on.
+                                if let (Some(mtu), DEFAULT_PACKET_SIZE) = (mtu, self.packet_size) {
+                                    self.set_mtu(mtu.into());
+                                }
+                                HelperEvent::Hello { app }
+                            }
                             Message::Code { id, code, valid_until, label, multi } => {
                                 HelperEvent::Code { id, code, valid_until, label, multi }
                             }
@@ -261,6 +267,12 @@ impl HelperEngine {
             username: username.map(str::to_string),
             icon: icon.map(<[u8]>::to_vec),
         })
+    }
+
+    /// Take back the `get_code` with this id: the phone stops asking the user. Its answer may already
+    /// be on the way, so a [`HelperEvent::Code`] with that id can still arrive.
+    pub fn cancel(&mut self, request: u64) -> Result<Vec<Vec<u8>>, Error> {
+        Ok(self.send_new(|id| Message::Cancel { id, request })?.1)
     }
 
     pub fn ping(&mut self) -> Result<(u64, Vec<Vec<u8>>), Error> {

@@ -1,5 +1,5 @@
 //! Several Bluetooth connections at once: two paired computers, strangers in range, and requests
-//! whose connection died while the approval was still on the phone's screen.
+//! that ended while the approval was still on the phone's screen.
 
 use otp_from_phone_proto::helper::{HelperEngine, HelperEvent};
 use otp_from_phone_proto::msg::ErrorCode;
@@ -220,4 +220,64 @@ fn starting_to_pair_cancels_the_waiting_request() {
     let id = ask(&mut phone, &mut a, "https://a.example").unwrap();
     assert!(cancelled(&phone.begin_pairing([5; 32]).events, id));
     assert_eq!(phone.ready_count(), 0);
+}
+
+#[test]
+fn a_computer_can_take_its_request_back() {
+    let [pk, ak, bk] = keys();
+    let mut phone = PhoneEngine::new(pk.clone(), vec![ak.public(), bk.public()], "p");
+    let (mut a, _) = connect(&mut phone, &ak, &pk, "a");
+    let (mut b, _) = connect(&mut phone, &bk, &pk, "b");
+
+    let (first, p) = a.engine.request_code("https://a.example", None).unwrap();
+    let asked = send(&mut phone, &mut a, p);
+    let id = asked.iter().find_map(|e| if let PhoneEvent::ApprovalRequested { id, .. } = e { Some(*id) } else { None }).unwrap();
+
+    // Another computer can't, though its requests carry the same numbers; nor does a wrong number.
+    let p = b.engine.cancel(first).unwrap();
+    assert!(!cancelled(&send(&mut phone, &mut b, p), id));
+    let p = a.engine.cancel(first + 1).unwrap();
+    assert!(!cancelled(&send(&mut phone, &mut a, p), id));
+
+    let p = a.engine.cancel(first).unwrap();
+    assert!(cancelled(&send(&mut phone, &mut a, p), id));
+    assert!(phone.approve(id, "111111", 0, "A", false).is_err(), "approved a moment too late");
+    assert!(codes(&a).is_empty());
+
+    // The session goes on, and the phone is free for the next request.
+    assert!(ask(&mut phone, &mut b, "https://b.example").is_some());
+    assert!(alive(&mut phone, &mut a));
+}
+
+/// Windows doesn't tell the helper the packet size, so the phone does.
+#[test]
+fn the_phone_says_how_large_packets_can_be() {
+    let [pk, ak] = keys();
+    let icon = [7u8; 2800];
+    let packets = |mtu: Option<usize>| {
+        let mut phone = PhoneEngine::new(pk.clone(), vec![ak.public()], "p");
+        if let Some(m) = mtu {
+            phone.set_mtu("a", m); // negotiated as the connection opens, before the session starts
+        }
+        let (mut a, _) = connect(&mut phone, &ak, &pk, "a");
+        let (_, p) = a.engine.request_code_with_icon("https://github.com", None, Some(&icon)).unwrap();
+        let n = p.len();
+        assert!(p.iter().all(|p| p.len() <= 512));
+        assert!(send(&mut phone, &mut a, p).iter().any(|e| matches!(e, PhoneEvent::ApprovalRequested { icon: Some(i), .. } if i[..] == icon)));
+        n
+    };
+    assert_eq!([packets(None), packets(Some(247)), packets(Some(517))], [151, 12, 6]);
+}
+
+#[test]
+fn a_packet_size_set_by_hand_stays() {
+    let [pk, ak] = keys();
+    let mut phone = PhoneEngine::new(pk.clone(), vec![ak.public()], "p");
+    phone.set_mtu("a", 517);
+    let mut a = Computer { engine: HelperEngine::new(ak, pk.public(), "h"), conn: "a", events: vec![] };
+    a.engine.set_mtu(103);
+    let m1 = a.engine.start().unwrap();
+    send(&mut phone, &mut a, m1);
+    let (_, p) = a.engine.request_code_with_icon("https://github.com", None, Some(&[7; 2800])).unwrap();
+    assert_eq!(p.iter().map(Vec::len).max(), Some(100));
 }

@@ -29,8 +29,8 @@ pub enum PhoneEvent {
     /// phone's own handle for this request, unique across connections and never used again.
     /// `icon`: the site's icon (PNG) if the browser sent one; display only.
     ApprovalRequested { id: u64, origin: String, username: Option<String>, icon: Option<Vec<u8>> },
-    /// The connection request `id` came in on is gone, so nothing can answer it any more: take its
-    /// approval UI down.
+    /// Request `id` can't be answered any more: its connection is gone, or the computer gave it up.
+    /// Take its approval UI down.
     RequestCancelled { id: u64 },
     /// Helper asked to unpair. Delete its key. The link has been reset.
     Unpaired { helper: PublicKey },
@@ -61,7 +61,8 @@ struct PairingMode {
 
 /// One BLE connection.
 struct Conn {
-    packet_size: usize,
+    /// `None` until negotiated.
+    mtu: Option<usize>,
     rx: Reassembler,
     state: State,
     last_used: u64,
@@ -69,13 +70,17 @@ struct Conn {
 
 impl Conn {
     fn new() -> Self {
-        Self { packet_size: DEFAULT_PACKET_SIZE, rx: Reassembler::new(), state: State::Idle, last_used: 0 }
+        Self { mtu: None, rx: Reassembler::new(), state: State::Idle, last_used: 0 }
     }
 
     /// Forget the session and any partial message. The MTU belongs to the connection, so it stays.
     fn reset(&mut self) {
         self.state = State::Idle;
         self.rx.reset();
+    }
+
+    fn packet_size(&self) -> usize {
+        self.mtu.map_or(DEFAULT_PACKET_SIZE, packet_size_for_mtu)
     }
 
     fn is_ready(&self) -> bool {
@@ -169,7 +174,7 @@ impl PhoneEngine {
 
     /// Call with the negotiated ATT MTU (`onMtuChanged`).
     pub fn set_mtu(&mut self, conn: &str, att_mtu: usize) -> Output<PhoneEvent> {
-        self.with_conn(conn, |_, c, _| c.packet_size = packet_size_for_mtu(att_mtu))
+        self.with_conn(conn, |_, c, _| c.mtu = Some(att_mtu))
     }
 
     /// Replace the trusted helpers. Sessions with any other helper end.
@@ -292,7 +297,7 @@ impl PhoneEngine {
             Ok(r) => r,
             Err(e) => return self.fail(conn, c, out, format!("pairing reply: {e}")),
         };
-        match fragment(&reply, c.packet_size) {
+        match fragment(&reply, c.packet_size()) {
             Ok(p) => out.send.extend(p),
             Err(e) => return self.fail(conn, c, out, format!("pairing reply: {e}")),
         }
@@ -360,7 +365,7 @@ impl PhoneEngine {
             Ok(r) => r,
             Err(e) => return self.fail(conn, c, out, format!("handshake reply: {e}")),
         };
-        match fragment(&reply, c.packet_size) {
+        match fragment(&reply, c.packet_size()) {
             Ok(p) => out.send.extend(p),
             Err(e) => return self.fail(conn, c, out, format!("handshake reply: {e}")),
         }
@@ -398,7 +403,8 @@ impl PhoneEngine {
             Err(d) => Some(d.to_reply()),
             Ok(Message::Hello { id, app, .. }) => {
                 out.events.push(PhoneEvent::Hello { app });
-                Some(Message::Hello { id, proto: PROTO_VERSION, app: self.app.clone() })
+                let mtu = c.mtu.and_then(|m| u16::try_from(m).ok());
+                Some(Message::Hello { id, proto: PROTO_VERSION, app: self.app.clone(), mtu })
             }
             Ok(Message::Ping { id }) => Some(Message::Pong { id }),
             Ok(Message::GetCode { id, origin, username, icon }) => {
@@ -422,6 +428,12 @@ impl PhoneEngine {
                 out.events.push(PhoneEvent::Unpaired { helper });
                 return;
             }
+            Ok(Message::Cancel { request, .. }) => {
+                if self.pending.as_ref().is_some_and(|p| p.wire_id == request) {
+                    self.cancel_pending_on(conn, out);
+                }
+                None
+            }
             // Understood but not implemented in milestone 1 (enroll), or phone-to-helper types
             // arriving the wrong way round.
             Ok(Message::Enroll { id, .. }) => {
@@ -439,8 +451,9 @@ impl PhoneEngine {
     }
 
     fn seal_into(c: &mut Conn, m: &Message, out: &mut Output<PhoneEvent>) {
+        let packet_size = c.packet_size();
         if let State::Ready { link, .. } = &mut c.state {
-            match link.seal(m, c.packet_size) {
+            match link.seal(m, packet_size) {
                 Ok(p) => out.send.extend(p),
                 Err(e) => out.events.push(PhoneEvent::ChannelError(format!("send: {e}"))),
             }

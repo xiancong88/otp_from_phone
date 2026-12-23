@@ -42,7 +42,8 @@ pub enum PhoneEvent {
     /// (never used again, so a leftover approval can't answer another request).
     /// `icon`: the site's icon (PNG) if the browser sent one; display only.
     ApprovalRequested { id: u64, origin: String, username: Option<String>, icon: Option<Vec<u8>> },
-    /// Request `id` can't be answered any more (its connection is gone): close its approval screen.
+    /// Request `id` can't be answered any more (its connection is gone, or the laptop gave it up): close
+    /// its approval screen.
     RequestCancelled { id: u64 },
     Unpaired { helper: Vec<u8> },
     /// Session is reset. Close the GATT connection it came in on.

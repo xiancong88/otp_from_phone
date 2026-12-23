@@ -37,6 +37,10 @@ pub enum Message {
         id: u64,
         proto: u64,
         app: String,
+        /// The connection's ATT MTU, from the phone. Windows doesn't tell the helper, which would
+        /// otherwise have to send the smallest packets. Omitted if unknown (and by older phones).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mtu: Option<u16>,
     },
     GetCode {
         id: u64,
@@ -79,6 +83,12 @@ pub enum Message {
     Unpair {
         id: u64,
     },
+    /// The computer no longer wants the answer to its `get_code` with id `request` (the tab was
+    /// closed, say). No reply. An older phone answers `unsupported` and goes on asking the user.
+    Cancel {
+        id: u64,
+        request: u64,
+    },
     Error {
         id: u64,
         code: ErrorCode,
@@ -88,7 +98,7 @@ pub enum Message {
 }
 
 const KNOWN_TYPES: &[&str] = &[
-    "hello", "get_code", "code", "enroll", "bound", "ping", "pong", "unpair", "error",
+    "hello", "get_code", "code", "enroll", "bound", "ping", "pong", "unpair", "cancel", "error",
 ];
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -129,6 +139,7 @@ impl Message {
             | Self::Ping { id }
             | Self::Pong { id }
             | Self::Unpair { id }
+            | Self::Cancel { id, .. }
             | Self::Error { id, .. } => *id,
         }
     }
@@ -180,7 +191,9 @@ mod tests {
 
     fn all() -> Vec<Message> {
         vec![
-            Message::Hello { id: 1, proto: 1, app: "0.1".into() },
+            Message::Hello { id: 1, proto: 1, app: "0.1".into(), mtu: None },
+            Message::Hello { id: 1, proto: 1, app: "0.1".into(), mtu: Some(517) },
+            Message::Cancel { id: 7, request: 3 },
             Message::GetCode { id: 2, origin: "https://example.com".into(), username: None, icon: None },
             Message::GetCode {
                 id: 3,
@@ -281,6 +294,15 @@ mod tests {
             Message::decode(&b).unwrap(),
             Message::Error { code: ErrorCode::Unknown, .. }
         ));
+    }
+
+    #[test]
+    fn hello_mtu_is_optional_on_the_wire() {
+        // {"t":"hello","id":1,"proto":1,"app":"0.1"}: what every version so far has sent.
+        let old = "a4 6174 6568656c6c6f 626964 01 6570726f746f 01 63617070 63302e31".replace(' ', "");
+        let without = Message::Hello { id: 1, proto: 1, app: "0.1".into(), mtu: None };
+        assert_eq!(hex(&without.encode()), old);
+        assert_eq!(Message::decode(&without.encode()).unwrap(), without);
     }
 
     #[test]

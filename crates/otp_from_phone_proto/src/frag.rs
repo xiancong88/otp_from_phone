@@ -33,9 +33,13 @@ pub enum FragError {
     PacketTooSmall(usize),
 }
 
+/// The longest value Bluetooth allows one write or notification to carry, whatever the MTU. Android
+/// throws on anything longer.
+const MAX_PACKET_SIZE: usize = 512;
+
 /// GATT payload size available for one packet at a given ATT MTU (`MTU - 3`).
 pub fn packet_size_for_mtu(att_mtu: usize) -> usize {
-    att_mtu.saturating_sub(3).max(DEFAULT_PACKET_SIZE)
+    att_mtu.saturating_sub(3).clamp(DEFAULT_PACKET_SIZE, MAX_PACKET_SIZE)
 }
 
 /// Split `msg` into packets of at most `packet_size` bytes each (header included).
@@ -197,5 +201,6 @@ mod tests {
         assert_eq!(packet_size_for_mtu(23), 20);
         assert_eq!(packet_size_for_mtu(247), 244);
         assert_eq!(packet_size_for_mtu(0), 20);
+        assert_eq!(packet_size_for_mtu(517), 512); // the usual maximum: 514 would be refused
     }
 }
