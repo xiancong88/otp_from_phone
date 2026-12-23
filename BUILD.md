@@ -83,12 +83,12 @@ scan the QR code -> confirm. The page finishes by itself (within about 10 second
 ## 6. Add accounts and use
 
 - Phone: **Scan QR code** on a site's two-factor setup page (or **Enter key** if it shows a key),
-  then type the website the account is for, e.g. `github.com`. Codes are only ever sent to the websites
-  you enter here.
+  and confirm. The app knows the website of about 1,300 services; for others, type it (e.g.
+  `github.com`). An account's codes are only ever sent to its linked websites.
 - Moving from Google Authenticator: there, *Transfer accounts -> Export accounts*, pick accounts,
   then scan each export QR code with **Scan QR code** (from another device's screen: Google
   Authenticator blocks screenshots). Tick the accounts, confirm with one fingerprint per code,
-  then **Enter websites** for them (or later, from each account's ⋮ menu).
+  then **Enter websites** for those the app doesn't know (or later, from each account's ⋮ menu).
 - Moving to another authenticator: **Export codes** (under the accounts) shows QR codes in Google
   Authenticator's transfer format, which most authenticator apps import; scan them from the other device.
 - **Show codes** (above the accounts) shows every current code after one fingerprint; tap a code to
@@ -98,6 +98,8 @@ scan the QR code -> confirm. The page finishes by itself (within about 10 second
   -> *Fill code from phone*. Approve on the phone. If the phone says no account is
   linked to the site, check the address bar; if it's right, link the account on the phone (⋮ -> *Link to
   a site…*) and ask again.
+- After the first code on a site, **Ask automatically** lets your phone ask by itself as soon as that
+  site shows its code box: no click on the computer. Right-click the icon -> *Site settings* to change it.
 
 ## Updating later
 

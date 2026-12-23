@@ -24,7 +24,8 @@ See [BUILD.md](BUILD.md); releases: [RELEASING.md](RELEASING.md); design: [PROTO
     extension/            Chrome MV3 extension: click -> code from the phone -> filled
     android/              phone app: GATT server, accounts, codes, approvals  (see android/README.md)
     installer/            Windows installer for the helper (Inno Setup)
-    tools/extension-tests which box the extension fills, tested in a real browser
+    tools/extension-tests the extension in a real browser: which box it fills, when it asks
+    tools/update-websites.py  refreshes the app's list of services and their websites
     tools/uniffi-bindgen  Kotlin binding generator (outside the workspace)
     tools/web-bluetooth-spike  the original Web Bluetooth spike, kept for reference
 
@@ -50,6 +51,9 @@ or (at your option) any later version. It is distributed WITHOUT ANY WARRANTY; s
 **Additional permission (GPL section 7):** you may link and distribute the Android app with Google Play
 services, Google Play Billing and Google ML Kit libraries, and convey the result, even though those
 libraries are not under the GPL.
+
+The list of services and their websites comes from
+[2factorauth/twofactorauth](https://github.com/2factorauth/twofactorauth) (MIT; its licence is in the file).
 
 **Name and logo:** the licence covers the code, not the name "OTP from phone" or its icon. If you
 publish a modified version, give it your own name and icon so people can tell it apart from this one.

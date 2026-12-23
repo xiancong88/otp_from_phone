@@ -12,7 +12,7 @@ Status: draft v1. Sections 12+ record what is implemented and where it departs f
 |---|---|
 | A nearby attacker talks to the phone over BLE | Every message after the handshake is encrypted and authenticated with keys only paired devices hold. Unpaired devices get nothing but a failed handshake. |
 | A nearby attacker pairs while the phone is in pairing mode | Pairing needs a one-time secret shown only in the QR code on the laptop screen. |
-| A phishing site tries to get a code | The phone matches the *origin* the extension reports against bound entries. A lookalike domain has no entry, so it gets `no_match`, and the phone never offers to link the domain a request came from (section 12). |
+| A phishing site tries to get a code | The phone matches the *origin* the extension reports against bound entries. A lookalike domain has no entry, so it gets `no_match`, and the phone never asks whether to link the domain a request came from; only its own list of services can vouch for one (section 12). |
 | Someone in range disturbs or takes over a paired laptop's session | Every connection has its own state on the phone; only a computer that has proven its key counts as connected. |
 | Malware on the laptop requests codes silently | The phone shows the requesting origin and every release needs an explicit approval on the phone backed by an authentication (unlocking from the request, or a fingerprint). Malware can ask, but cannot approve. |
 | A stolen or lost phone | TOTP secrets are encrypted with a Keystore key usable only within 10 s of a strong biometric or the phone's PIN/pattern (see section 12). |
@@ -190,7 +190,7 @@ JSON over stdio, using Chrome's length-prefixed framing.
 
 Rules that matter for security:
 - The **origin is taken by the extension's service worker from the tab it knows about** (`tab.url`, top-level frame only). It is never read from page JavaScript or a content-script message.
-- A request is only sent in response to an explicit user action: the context-menu item or a toolbar click. A page script cannot trigger one.
+- A request is only sent in response to an explicit user action: the context-menu item or a toolbar click. A page script cannot trigger one. The exception is an address where the user turned on automatic requests (section 12).
 - Chrome restricts which extension can start the helper through the `allowed_origins` field in the host manifest.
 
 ## 9. Session lifecycle (helper)
@@ -214,7 +214,7 @@ start
 | 2 | CBOR vs JSON for messages | CBOR. With a shared crate the choice is invisible to Android anyway. |
 | 3 | Biometric prompt on a locked phone | **Risk to test.** Android 14+ restricts full-screen intents to calling and alarm apps, so the phone may only be able to show a high-priority notification that the user taps. The spike should check what the experience is. |
 | 4 | Backup and recovery | Encrypted export file (passphrase, Argon2id) is a minimum before anyone relies on this. Biometric enrolment invalidates the Keystore key, so recovery is a day-one need, not a nice-to-have. |
-| 5 | Auto-submit after fill | Off by default. Fill only. |
+| 5 | Auto-submit after fill | Off by default. Fill only, for automatic requests too: a site that also submits by itself would see the code twice and refuse it. |
 
 ## 11. First implementation milestone
 
@@ -257,12 +257,16 @@ Decisions made while implementing section 11 that the draft above leaves open or
   An OS lock on `daemon.lock` keeps it to one daemon. `shutdown` (token-authenticated, used by
   `otp_from_phone_helper stop` and before CLI commands that need Bluetooth) stops it.
 - **Accounts and matching (section 7) on the phone.** Accounts come from `otpauth://totp` QR codes or a
-  typed setup key (SHA-1/6/30). Binding is done in the app instead of with the `enroll` message:
-  the user types the site's address, right after adding an account or later from its menu. A
-  `get_code` from a registrable domain with no bound entry gets `no_match`, after a screen that says
-  so and where to link one. It does not offer to link the requesting domain (an earlier version did):
-  the user of a phishing site believes it is the real one, so asking them there protects nobody. Only
-  for a domain that already has an entry can "Use another account" add an unbound one to it. A
+  typed setup key (SHA-1/6/30). Binding is done in the app instead of with the `enroll` message.
+  The app has a list of about 1,300 services and the domains they sign in on (`websites.tsv`, from
+  2factorauth/twofactorauth): an entry whose issuer is on it is bound to that service's main domain when
+  it is added, and on approval to another of its domains that asks. For any other service the user types
+  the address, right after adding the entry or later from its menu. A
+  `get_code` from a registrable domain with no bound entry, and not on the list for one, gets
+  `no_match`, after a screen that says so and where to link one. It does not ask whether to link the
+  requesting domain (an earlier version did): the user of a phishing site believes it is the real one,
+  so asking them there protects nobody. The list can't be fooled that way, as a look-alike isn't on it.
+  Only for a domain that already has an entry can "Use another account" add an unbound one to it. A
   phone with no entries at all answers `no_match` immediately. TOTP secrets are sealed with a
   per-use biometric Keystore key and opened through BiometricPrompt's CryptoObject. `enroll` is not
   implemented.
@@ -315,9 +319,18 @@ Decisions made while implementing section 11 that the draft above leaves open or
 - **One request at a time.** A `get_code` while another awaits approval gets `busy` from the daemon
   without reaching the phone. A request that arrives while the link is down cuts the reconnect backoff
   short. If that attempt fails, the request gets `phone_unreachable`.
+- **Automatic requests (opt-in, per address).** After filling a clear code box the extension offers to ask
+  by itself there next time. On acceptance Chrome grants that exact address (`https://<host>/*`, not the
+  whole domain, where other people's pages may live) and `auto.js` runs there. When the page in front of
+  the user shows an authenticator code box, it says so once per page; the service worker takes the origin
+  from the tab as usual, and asks only if the tab is active. A decline, a timeout or `no_match` pauses
+  the address until the user clicks the icon, so a mistake or a page that keeps reloading can't keep the
+  phone buzzing. A sign-in from somewhere else can't cause a request: only this computer's browser asks.
+  A box labelled as wanting an emailed, texted or recovery code doesn't count, but a page that says so
+  only in its text can still cause an unneeded request.
 - **Fill.** The extension reads the origin from `tab.url` at click time (activeTab, no host permissions),
   fills only the top frame, and checks `location.origin` again in the page before filling, so a tab that
-  navigated to another site while the user was approving is not filled. Field choice (`fill.js`): the box the user
+  navigated to another site while the user was approving is not filled. Field choice (`boxes.js`, shared with `auto.js`): the box the user
   right-clicked; else `autocomplete="one-time-code"`; else the box whose name, id or label says "code"
   most clearly; else a box that says nothing about itself, if it is focused or the only one. Boxes
   that say they are something else (search, email, zip or promo code, ...) are never guessed, focused

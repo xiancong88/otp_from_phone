@@ -74,8 +74,10 @@ icons) drawn from the extension's icon, and notifications use the matching `ic_s
   any site yet; it appears only when that list has more than one entry, so a second account can be
   added to a site you have linked before as soon as there is an unlinked one.
 - **Linking to sites.** An account is linked to a registrable domain (`accounts.google.com` ->
-  `google.com`) in the app only, by typing its address: right after adding the account, or from its
-  menu. A request from a site with no linked account gets no code and no offer to link it, just an
+  `google.com`). The app knows the domains of about 1,300 services (`websites_for`; refresh the list with
+  `tools/update-websites.py`) and links those by itself, when an account is added or when another of the
+  service's own sites asks. For the rest the user types the address, right after adding the account or
+  from its menu. A request from any other site gets no code and no offer to link it, just an
   explanation: someone on a scam site believes it is the real one, so asking them wouldn't help.
 - **Several computers, and strangers.** `GattService` keeps a send queue per connection (`Link`) and
   the Rust engine a session per connection, so paired computers can be connected at the same time and
