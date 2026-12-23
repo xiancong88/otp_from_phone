@@ -14,7 +14,7 @@
 
 import { askHelper, describeError } from "./native.js";
 import {
-  automaticHosts, declinedHosts, mayAskAutomatically, pauseAutomatic, setAutomatic, syncAutomatic,
+  automaticGivenUp, automaticHosts, declinedHosts, mayAskAutomatically, pauseAutomatic, setAutomatic, syncAutomatic,
 } from "./automatic.js";
 import { fillCode } from "./fill.js";
 import { iconFor, markIconSent } from "./icon.js";
@@ -26,9 +26,10 @@ const SETUP_URL = chrome.runtime.getURL("setup.html");
 const inFlight = new Set();
 
 function badge(tabId, text, title, color = "#555") {
-  chrome.action.setBadgeBackgroundColor({ tabId, color });
-  chrome.action.setBadgeText({ tabId, text });
-  chrome.action.setTitle({ tabId, title: title || "Fill code from phone" });
+  const gone = () => {}; // the tab was closed meanwhile
+  chrome.action.setBadgeBackgroundColor({ tabId, color }).catch(gone);
+  chrome.action.setBadgeText({ tabId, text }).catch(gone);
+  chrome.action.setTitle({ tabId, title: title || "Fill code from phone" }).catch(gone);
 }
 
 // Show `card` on the page, or in the badge if the page can't be scripted.
@@ -41,6 +42,51 @@ async function notify(tabId, card) {
   } catch {
     // Not scriptable (navigated away, or a browser page): the badge and tooltip carry the message.
   }
+}
+
+/** Take the card and badge away again. */
+async function dismiss(tabId) {
+  badge(tabId, "");
+  await chrome.scripting
+    .executeScript({ target: { tabId, frameIds: [0] }, func: () => window.__otpFromPhoneCard?.remove() })
+    .catch(() => {}); // the tab is closed, or on another site
+}
+
+/** How clearly the tab shows a code box at `origin`: 2 clearly, 1 perhaps, 0 no (or not that site any more). */
+async function codeBoxIn(tabId, origin) {
+  const target = { tabId, frameIds: [0] };
+  try {
+    await chrome.scripting.executeScript({ target, files: ["boxes.js"] });
+    const [{ result }] = await chrome.scripting.executeScript({
+      target,
+      func: (expected) => {
+        const box = location.origin === expected && globalThis.__otpFromPhoneBoxes?.find(6);
+        return box ? (box.sure ? 2 : 1) : 0;
+      },
+      args: [origin],
+    });
+    return result ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * True once the user has walked away from the request made in this tab: the tab is closed, or its code
+ * box has been gone for a few seconds (they typed the code by hand, or left). Not at once, as a page
+ * being reloaded has none for a moment. False if `answered` is aborted first.
+ */
+async function walkedAway(tabId, origin, answered) {
+  const CHECK_EVERY_MS = 1000;
+  const GONE_AFTER = 4;
+  const before = await codeBoxIn(tabId, origin);
+  for (let gone = 0; gone < GONE_AFTER; ) {
+    await new Promise((r) => setTimeout(r, CHECK_EVERY_MS));
+    if (answered.aborted) return false;
+    if (!(await chrome.tabs.get(tabId).catch(() => null))) return true;
+    gone = (await codeBoxIn(tabId, origin)) < before ? gone + 1 : 0;
+  }
+  return true;
 }
 
 function openSetup() {
@@ -76,6 +122,7 @@ async function fillFromPhone(tab, { pointedAt = false, automatic = false } = {})
   }
 
   inFlight.add(tab.id);
+  const answered = new AbortController();
   const failed = async (reply) => {
     const pause = automatic && PAUSE_AFTER.includes(reply.code);
     if (pause) await pauseAutomatic(site, true);
@@ -96,7 +143,16 @@ async function fillFromPhone(tab, { pointedAt = false, automatic = false } = {})
 
     const username = await recentUsername(url.host);
     const icon = await iconFor(url.href);
-    const r = await askHelper({ cmd: "get_code", origin: url.origin, ...(username && { username }), ...(icon && { icon }) });
+    const giveUp = new AbortController();
+    walkedAway(tab.id, url.origin, answered.signal).then((left) => left && giveUp.abort());
+    const request = { cmd: "get_code", origin: url.origin, ...(username && { username }), ...(icon && { icon }) };
+    const r = await askHelper(request, giveUp.signal);
+    answered.abort();
+    if (r.code === "given_up") {
+      if (automatic) await automaticGivenUp(site);
+      return await dismiss(tab.id);
+    }
+    if (automatic && r.event === "code") await pauseAutomatic(site, false);
     // The phone keeps the icon only when you approve (so it belongs to one of your accounts).
     if (icon && r.event === "code") await markIconSent(url.href);
     if (r.event !== "code") return await failed(r);
@@ -136,6 +192,7 @@ async function fillFromPhone(tab, { pointedAt = false, automatic = false } = {})
     // executeScript fails if the tab navigated away (activeTab is revoked on navigation).
     await notify(tab.id, { kind: "error", title: "Couldn't fill the code", detail: e.message });
   } finally {
+    answered.abort();
     inFlight.delete(tab.id);
   }
 }

@@ -153,13 +153,19 @@ impl Server {
     }
 
     async fn handle_conn(&self, conn: TcpStream) {
-        let (rd, mut wr) = conn.into_split();
-        let mut rd = BufReader::new(rd.take(MAX_LINE));
+        let (mut conn, mut wr) = conn.into_split();
+        let mut rd = BufReader::new((&mut conn).take(MAX_LINE));
         let mut line = String::new();
         // Slow, oversized or empty requests are dropped without an answer.
-        let reply = match timeout(READ_WAIT, rd.read_line(&mut line)).await {
-            Ok(Ok(n)) if n > 0 && line.ends_with('\n') => self.handle_line(&line).await,
+        match timeout(READ_WAIT, rd.read_line(&mut line)).await {
+            Ok(Ok(n)) if n > 0 && line.ends_with('\n') => {}
             _ => return,
+        }
+        // The client sends nothing more, so if there is something to read, it hung up: Chrome closed
+        // the shim because the tab is gone. Dropping the request tells the link task (`serve_job`).
+        let reply = tokio::select! {
+            reply = self.handle_line(&line) => reply,
+            _ = conn.read_u8() => return,
         };
         let mut out = reply.to_string();
         out.push('\n');
@@ -225,6 +231,11 @@ fn idle_event(ev: HelperEvent) -> Result<()> {
     match ev {
         HelperEvent::ChannelError(e) => bail!("channel error: {e}"),
         HelperEvent::Unpaired => Err(PhoneUnpaired.into()),
+        // For a request given up just before the answer came. Never log the code itself.
+        HelperEvent::Code { id, .. } => {
+            logln!("[daemon] a code for request {id} came too late: ignored");
+            Ok(())
+        }
         other => {
             logln!("[daemon] (event: {other:?})");
             Ok(())
@@ -252,12 +263,20 @@ async fn serve_job(
     origin: String,
     username: Option<String>,
     icon: Option<Vec<u8>>,
-    reply: oneshot::Sender<Value>,
+    mut reply: oneshot::Sender<Value>,
 ) -> Result<()> {
     if reply.is_closed() {
         return Ok(()); // the caller gave up while we were reconnecting
     }
-    match get_code(s, &origin, username.as_deref(), icon.as_deref()).await {
+    let outcome = {
+        let given_up = std::pin::pin!(reply.closed());
+        get_code(s, &origin, username.as_deref(), icon.as_deref(), given_up).await
+    };
+    match outcome {
+        Ok(CodeOutcome::GivenUp) => {
+            logln!("[daemon] request for {origin} given up; told the phone");
+            Ok(())
+        }
         Ok(CodeOutcome::Code { code, label, valid_until, multi }) => {
             logln!("[daemon] code released for {origin}");
             // `site` (the registrable domain) lets the extension key what it remembers per site.
@@ -387,7 +406,7 @@ impl Link {
             }
             let attempt = async {
                 if retry {
-                    sleep(Duration::from_secs(2)).await;
+                    sleep(crate::PAIRING_RETRY).await;
                 }
                 reach(&self.adapter, &mut failures, left.min(Duration::from_secs(15)), |phone| {
                     crate::try_pair(phone, self.keys.clone(), &offer, self.mtu)
@@ -784,6 +803,26 @@ mod tests {
         assert_eq!(second["code"], "busy");
         held.send(json!({ "event": "code", "code": "1" })).unwrap();
         assert_eq!(first.await.unwrap()["code"], "1");
+    }
+
+    /// Chrome closes the shim when the tab goes away; its connection here closes with it.
+    #[tokio::test]
+    async fn a_client_that_hangs_up_takes_its_request_back() {
+        let (info, mut jobs, _state) = start().await;
+        let mut client = TcpStream::connect(("127.0.0.1", info.port)).await.unwrap();
+        let line = json!({ "cmd": "get_code", "origin": "https://a.example", "token": info.token }).to_string() + "\n";
+        client.write_all(line.as_bytes()).await.unwrap();
+        let Some(Cmd::GetCode { reply: mut held, .. }) = jobs.recv().await else { panic!("expected get_code") };
+        assert!(timeout(Duration::from_millis(100), held.closed()).await.is_err(), "still wanted");
+
+        drop(client);
+        timeout(Duration::from_secs(5), held.closed()).await.expect("the link task is told");
+        // And the next request isn't `busy` because of it.
+        let next = tokio::spawn(async move { ask(&info, json!({ "cmd": "get_code", "origin": "https://b.example" })).await });
+        let Some(Cmd::GetCode { origin, reply, .. }) = jobs.recv().await else { panic!("expected get_code") };
+        assert_eq!(origin, "https://b.example");
+        reply.send(json!({ "event": "code", "code": "1" })).unwrap();
+        assert_eq!(next.await.unwrap()["code"], "1");
     }
 
     #[tokio::test]

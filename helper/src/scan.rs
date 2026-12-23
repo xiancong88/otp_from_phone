@@ -17,8 +17,8 @@ use std::hash::Hash;
 use std::time::{Duration, Instant};
 
 /// Listen this long for a phone that hasn't failed before going back to one that has. The app
-/// advertises about ten times a second.
-const SETTLE: Duration = Duration::from_secs(2);
+/// advertises at least about once a second (GattService.kt).
+const SETTLE: Duration = Duration::from_secs(3);
 /// Forget a failure after this: by then the phone goes by another address.
 const FORGET: Duration = Duration::from_secs(15 * 60);
 /// Don't start on another phone this long into one [`reach`].

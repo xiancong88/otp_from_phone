@@ -56,9 +56,25 @@ const REPLY_WAIT: Duration = Duration::from_secs(110);
 const START_WAIT: Duration = Duration::from_secs(5);
 
 pub fn run_shim() -> Result<()> {
-    let mut stdin = std::io::stdin().lock();
+    // Read on a thread of its own, to notice while waiting for an answer that Chrome closed the port
+    // (the tab is gone). Exiting then closes the connection to the daemon, which takes the request back.
+    let (messages, inbox) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut stdin = std::io::stdin().lock();
+        let end = loop {
+            match read_msg(&mut stdin) {
+                Ok(Some(msg)) => drop(messages.send(msg)),
+                Ok(None) => break 0,
+                Err(e) => {
+                    eprintln!("otp_from_phone shim: {e:#}");
+                    break 1;
+                }
+            }
+        };
+        std::process::exit(end);
+    });
     let mut stdout = std::io::stdout().lock();
-    while let Some(msg) = read_msg(&mut stdin)? {
+    for msg in inbox {
         write_msg(&mut stdout, &relay(msg))?;
     }
     Ok(())

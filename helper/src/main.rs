@@ -40,6 +40,7 @@ use otp_from_phone_proto::noise::{Keypair, PublicKey};
 use otp_from_phone_proto::pairing::Offer;
 use scan::{reach, Failures};
 use store::{fingerprint, Store};
+use std::future::Future;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 use uuid::{uuid, Uuid};
@@ -52,6 +53,8 @@ const RSP: Uuid = uuid!("7d2a0003-5a1b-4c3e-9f10-0a1b2c3d4e5f");
 
 /// How long the user gets to approve on the phone (protocol: phone times out at 60 s).
 const APPROVAL_WAIT: Duration = Duration::from_secs(70);
+/// Pause between pairing attempts, on top of the time the scan takes.
+const PAIRING_RETRY: Duration = Duration::from_millis(500);
 
 fn ms(d: Duration) -> u128 {
     d.as_millis()
@@ -84,11 +87,25 @@ impl Session {
 
     /// Wait for the next batch of events (a notification may complete no message yet).
     async fn next_events(&mut self, timeout: Duration) -> Result<Vec<HelperEvent>> {
+        let events = self.next_events_until(timeout, &mut std::future::pending()).await?;
+        Ok(events.expect("pending() never ends the wait"))
+    }
+
+    /// The same, or `None` once `stop` completes. That ends only the wait for the phone, never a write:
+    /// half a message would leave the two ends of the encrypted channel out of step.
+    async fn next_events_until(
+        &mut self,
+        timeout: Duration,
+        stop: &mut (impl Future<Output = ()> + Unpin),
+    ) -> Result<Option<Vec<HelperEvent>>> {
         let deadline = Instant::now() + timeout;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            let n = tokio::time::timeout(left, self.notifications.next())
-                .await
+            let n = tokio::select! {
+                n = tokio::time::timeout(left, self.notifications.next()) => n,
+                _ = &mut *stop => return Ok(None),
+            };
+            let n = n
                 .map_err(|_| anyhow!("timed out after {timeout:?}"))?
                 .ok_or_else(|| anyhow!("notification stream ended (link dropped?)"))?;
             if n.uuid != RSP {
@@ -97,7 +114,7 @@ impl Session {
             let out = self.engine.on_packet(&n.value);
             self.write_all(out.send).await?;
             if !out.events.is_empty() {
-                return Ok(out.events);
+                return Ok(Some(out.events));
             }
         }
     }
@@ -227,7 +244,7 @@ async fn cmd_pair(name: Option<String>, light_terminal: bool, mtu: Option<usize>
     let mut failures = Failures::default();
     loop {
         if !first {
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            tokio::time::sleep(PAIRING_RETRY).await;
         }
         first = false;
         let left = expires.saturating_duration_since(Instant::now());
@@ -333,15 +350,29 @@ async fn idle(s: &mut Session, secs: u64, keepalive: bool) -> Result<()> {
 enum CodeOutcome {
     Code { code: String, label: String, valid_until: u64, multi: bool },
     Refused { code: ErrorCode, message: Option<String> },
+    /// Whoever asked is gone; the phone was told to stop asking the user.
+    GivenUp,
 }
 
-/// Ask for a code and wait for the user to approve on the phone. `Err` means the link is unusable.
-async fn get_code(s: &mut Session, origin: &str, username: Option<&str>, icon: Option<&[u8]>) -> Result<CodeOutcome> {
+/// Ask for a code and wait for the user to approve on the phone, or until `given_up` completes. `Err`
+/// means the link is unusable.
+async fn get_code(
+    s: &mut Session,
+    origin: &str,
+    username: Option<&str>,
+    icon: Option<&[u8]>,
+    mut given_up: impl Future<Output = ()> + Unpin,
+) -> Result<CodeOutcome> {
     let (id, packets) = s.engine.request_code_with_icon(origin, username, icon)?;
     s.write_all(packets).await?;
     logln!("  get_code id={id} for {origin} sent; approve on the phone (notification -> tap -> fingerprint)...");
     loop {
-        for ev in s.next_events(APPROVAL_WAIT).await? {
+        let Some(events) = s.next_events_until(APPROVAL_WAIT, &mut given_up).await? else {
+            let p = s.engine.cancel(id)?;
+            s.write_all(p).await?;
+            return Ok(CodeOutcome::GivenUp);
+        };
+        for ev in events {
             match ev {
                 HelperEvent::Code { id: rid, code, label, valid_until, multi } if rid == id => {
                     return Ok(CodeOutcome::Code { code, label, valid_until, multi })
@@ -351,6 +382,8 @@ async fn get_code(s: &mut Session, origin: &str, username: Option<&str>, icon: O
                 }
                 HelperEvent::ChannelError(e) => bail!("channel error: {e}"),
                 HelperEvent::Unpaired => return Err(daemon::PhoneUnpaired.into()),
+                // The answer to an earlier request, given up just before it came. Never print the code.
+                HelperEvent::Code { id: rid, .. } => println!("  (a code for request {rid} came too late: ignored)"),
                 other => println!("  (event: {other:?})"),
             }
         }
@@ -469,7 +502,7 @@ async fn main() -> Result<()> {
     for i in 1..=repeat {
         println!("Request {i}/{repeat} for {origin}");
         let sent = Instant::now();
-        match get_code(&mut s, &origin, None, None).await {
+        match get_code(&mut s, &origin, None, None, std::future::pending()).await {
             Ok(CodeOutcome::Code { code, label, valid_until, .. }) => println!(
                 "  CODE {code} for \"{label}\" (valid until {valid_until}) after {} ms",
                 ms(sent.elapsed())
@@ -477,6 +510,7 @@ async fn main() -> Result<()> {
             Ok(CodeOutcome::Refused { code, message }) => {
                 println!("  FAILED: phone replied error {code:?} {message:?} after {} ms", ms(sent.elapsed()))
             }
+            Ok(CodeOutcome::GivenUp) => {} // not without a `given_up`
             Err(e) => println!("  FAILED: {e:#}"),
         }
     }

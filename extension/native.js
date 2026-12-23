@@ -4,10 +4,19 @@ const HOST = "com.otpfromphone.helper";
 
 // One request per native port. Chrome starts the shim, which relays to the daemon (and starts the
 // daemon if needed). An open port also keeps the service worker alive while the user approves.
-export function askHelper(msg) {
+//
+// `giveUp` (an AbortSignal): stop waiting. Closing the port takes the request back all the way to the
+// phone, which stops asking the user. The reply is then the error "given_up".
+export function askHelper(msg, giveUp) {
   return new Promise((resolve) => {
     const port = chrome.runtime.connectNative(HOST);
     let answered = false;
+    giveUp?.addEventListener("abort", () => {
+      if (answered) return;
+      answered = true;
+      port.disconnect();
+      resolve({ event: "error", code: "given_up" });
+    });
     port.onMessage.addListener((reply) => {
       answered = true;
       resolve(reply);

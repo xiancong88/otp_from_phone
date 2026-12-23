@@ -6,11 +6,13 @@
 // may live elsewhere on it, and a page the user didn't choose must not be able to make the phone ask.
 //
 // If the phone says no, or nobody answers, it pauses there until the user clicks the icon again, so
-// neither a mistake nor a page that keeps reloading can keep the phone buzzing.
+// neither a mistake nor a page that keeps reloading can keep the phone buzzing. A request the user
+// walked away from (closed the tab, typed the code by hand) counts as that the second time in a row.
 
 const SCRIPT_ID = "watch-code-boxes";
 const KEY = "automatic"; // storage.local: { on: [host], declined: [host] }
 const PAUSED = "automaticPaused"; // storage.session: [host]
+const GIVEN_UP = "automaticGivenUp"; // storage.session: [host], those whose last request was given up
 
 export const originOf = (host) => `https://${host}/*`;
 
@@ -55,17 +57,29 @@ export async function syncAutomatic() {
   else await chrome.scripting.registerContentScripts([script]);
 }
 
-async function pausedHosts() {
-  const { [PAUSED]: hosts = [] } = await chrome.storage.session.get(PAUSED);
+async function sessionHosts(key) {
+  const { [key]: hosts = [] } = await chrome.storage.session.get(key);
   return hosts;
+}
+
+async function setSessionHost(key, host, on) {
+  const others = (await sessionHosts(key)).filter((h) => h !== host);
+  await chrome.storage.session.set({ [key]: on ? [...others, host] : others });
 }
 
 /** May the phone be asked for `host` without a click right now? */
 export async function mayAskAutomatically(host) {
-  return (await automaticHosts()).includes(host) && !(await pausedHosts()).includes(host);
+  return (await automaticHosts()).includes(host) && !(await sessionHosts(PAUSED)).includes(host);
 }
 
+/** Pause `host`, or start afresh there (after a click, or a code). */
 export async function pauseAutomatic(host, paused) {
-  const others = (await pausedHosts()).filter((h) => h !== host);
-  await chrome.storage.session.set({ [PAUSED]: paused ? [...others, host] : others });
+  await setSessionHost(PAUSED, host, paused);
+  await setSessionHost(GIVEN_UP, host, false);
+}
+
+/** The user walked away from an automatic request for `host`. */
+export async function automaticGivenUp(host) {
+  if ((await sessionHosts(GIVEN_UP)).includes(host)) await pauseAutomatic(host, true);
+  else await setSessionHost(GIVEN_UP, host, true);
 }

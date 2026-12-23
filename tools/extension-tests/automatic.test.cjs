@@ -54,6 +54,7 @@ after(async () => {
 beforeEach(async () => {
   answer(CODE);
   fs.writeFileSync(file("requests"), "");
+  fs.writeFileSync(file("given-up"), "");
   await automatic("pauseAutomatic", ON, false);
 });
 
@@ -62,10 +63,12 @@ const automatic = (name, ...args) =>
   settings.evaluate(async ([n, a]) => (await import("./automatic.js"))[n](...a), [name, args]);
 const answer = (reply) => fs.writeFileSync(file("answer"), JSON.stringify(reply));
 const requests = () => fs.readFileSync(file("requests"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+/** Requests taken back while the phone was asking. */
+const givenUp = () => fs.readFileSync(file("given-up"), "utf8").split("\n").filter(Boolean).length;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function until(what, check) {
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 160; i++) {
     if (await check()) return;
     await sleep(50);
   }
@@ -169,6 +172,29 @@ test("a phone out of reach doesn't count as a no", async () => {
     await sleep(300);
     await page.reload();
     await filled(page);
+  });
+});
+
+test("closing the tab takes the request back; twice in a row counts as a no", async () => {
+  answer(null); // the phone is asking
+  for (const times of [1, 2]) {
+    await visit(ON, OTP, () => until("the request", () => requests().length === times));
+    await until("the request taken back", () => givenUp() === times);
+    await until("it to be noted", async () => (await automatic("mayAskAutomatically", ON)) === (times < 2));
+  }
+});
+
+test("typing the code by hand and moving on takes the request back, reloading doesn't", async () => {
+  answer(null);
+  await visit(ON, OTP, async (page) => {
+    await until("the request", () => requests().length === 1);
+    await page.reload();
+    await sleep(5500);
+    assert.strictEqual(givenUp(), 0);
+    html = "<h1>Welcome back, alice</h1><input name=search>";
+    await page.goto(`https://${ON}/home`);
+    await until("the request taken back", () => givenUp() === 1);
+    assert.strictEqual(requests().length, 1);
   });
 });
 
