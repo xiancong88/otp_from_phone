@@ -1,3 +1,4 @@
+import { automaticHosts, declinedHosts, originOf, setAutomatic } from "./automatic.js";
 import { askHelper } from "./native.js";
 import { allowedSites, declinedSites, forgetUsernames, patternFor, setDeclined, syncWatchers } from "./remember.js";
 
@@ -307,49 +308,58 @@ function showSupport() {
 
 // While a pairing code is on screen, re-checking would replace it: just refresh the pairing state.
 const refresh = () => (offer ? pollPairing() : check());
-// ---- remembered sign-ins ---------------------------------------------------------------------
+// ---- site settings ---------------------------------------------------------------------------
 
-async function showRemembered() {
-  const allowed = await allowedSites();
-  const declined = (await declinedSites()).filter((s) => !allowed.includes(s));
-  const list = document.getElementById("rememberedList");
-  const row = (site, state, label, action) => {
+/** Fill the list `id` with rows of [site, state, button label, action]. */
+function showSites(id, rows) {
+  const items = rows.map(([site, state, label, action]) => {
     const b = el("button", { textContent: label });
     b.onclick = async () => {
       b.disabled = true;
       await action();
-      showRemembered();
+      showSiteSettings();
     };
     return el("li", {}, el("span", { className: "name", textContent: site }), el("span", { className: "state", textContent: state }), b);
-  };
-  list.replaceChildren(
-    ...allowed.map((site) =>
-      row(site, "Matching by username", "Stop", async () => {
-        await chrome.permissions.remove({ origins: [patternFor(site)] });
-        await forgetUsernames(site);
-        await setDeclined(site, true);
+  });
+  if (!items.length) items.push(el("li", {}, el("span", { className: "state", textContent: "No sites yet." })));
+  document.getElementById(id).replaceChildren(...items);
+}
+
+async function showSiteSettings() {
+  const on = await automaticHosts();
+  showSites("automaticList", [
+    ...on.map((host) => [host, "Asks automatically", "Turn off", async () => {
+      await setAutomatic(host, false);
+      await chrome.permissions.remove({ origins: [originOf(host)] });
+    }]),
+    ...(await declinedHosts()).map((host) => [host, "Off", "Turn on", async () => {
+      // This click is the user gesture Chrome's permission prompt needs.
+      if (await chrome.permissions.request({ origins: [originOf(host)] })) await setAutomatic(host, true);
+    }]),
+  ]);
+
+  const allowed = await allowedSites();
+  const declined = (await declinedSites()).filter((s) => !allowed.includes(s));
+  showSites("rememberedList", [
+    ...allowed.map((site) => [site, "Matching by username", "Stop", async () => {
+      await chrome.permissions.remove({ origins: [patternFor(site)] });
+      await forgetUsernames(site);
+      await setDeclined(site, true);
+      await syncWatchers();
+    }]),
+    ...declined.map((site) => [site, "Off", "Turn on", async () => {
+      if (await chrome.permissions.request({ origins: [patternFor(site)] })) {
+        await setDeclined(site, false);
         await syncWatchers();
-      }),
-    ),
-    ...declined.map((site) =>
-      row(site, "Off", "Turn on", async () => {
-        // This click is the user gesture Chrome's permission prompt needs.
-        if (await chrome.permissions.request({ origins: [patternFor(site)] })) {
-          await setDeclined(site, false);
-          await syncWatchers();
-        }
-      }),
-    ),
-  );
-  if (!allowed.length && !declined.length) {
-    list.replaceChildren(el("li", {}, el("span", { className: "state", textContent: "No sites yet." })));
-  }
-  if (location.hash === "#remembered") document.getElementById("remembered").scrollIntoView();
+      }
+    }]),
+  ]);
+  if (location.hash === "#sites") document.getElementById("sites").scrollIntoView();
 }
 
 document.getElementById("recheck").onclick = refresh;
 document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && refresh());
 showShortcut();
 showSupport();
-showRemembered();
+showSiteSettings();
 check();

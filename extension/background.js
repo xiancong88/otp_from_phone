@@ -1,7 +1,8 @@
 // Toolbar click, Alt+Shift+O, or the context menu on a text field: ask the helper for the current
 // tab's code, then fill it. Rules from PROTOCOL.md section 8:
 // - the origin comes from tab.url (top-level frame), never from the page;
-// - a request is only sent in response to one of those explicit user actions;
+// - a request is only sent in response to one of those explicit user actions, or, at addresses where
+//   the user turned that on (automatic.js), when a code box shows up on the page they are looking at;
 // - the extension holds no keys; the helper daemon and the phone do the crypto.
 // activeTab grants access to the clicked tab only, so no host permissions are needed.
 //
@@ -12,6 +13,9 @@
 // extension note the username on the login page; it is sent as a hint with the code request.
 
 import { askHelper, describeError } from "./native.js";
+import {
+  automaticHosts, declinedHosts, mayAskAutomatically, pauseAutomatic, setAutomatic, syncAutomatic,
+} from "./automatic.js";
 import { fillCode } from "./fill.js";
 import { iconFor, markIconSent } from "./icon.js";
 import {
@@ -43,8 +47,14 @@ function openSetup() {
   chrome.tabs.create({ url: SETUP_URL });
 }
 
-/** `pointedAt`: the user right-clicked the box to fill, so there is nothing to guess. */
-async function fillFromPhone(tab, pointedAt = false) {
+/** The phone's answers after which it isn't asked again without a click: someone or nobody said no. */
+const PAUSE_AFTER = ["denied", "timeout", "locked_out", "no_match"];
+
+/**
+ * `pointedAt`: the user right-clicked the box to fill, so there is nothing to guess.
+ * `automatic`: a code box showed up (auto.js); nobody clicked.
+ */
+async function fillFromPhone(tab, { pointedAt = false, automatic = false } = {}) {
   let url;
   try {
     url = new URL(tab.url);
@@ -66,12 +76,18 @@ async function fillFromPhone(tab, pointedAt = false) {
   }
 
   inFlight.add(tab.id);
+  const failed = async (reply) => {
+    const pause = automatic && PAUSE_AFTER.includes(reply.code);
+    if (pause) await pauseAutomatic(site, true);
+    await fail(tab.id, reply, { automatic, pause });
+  };
   try {
+    if (!automatic) await pauseAutomatic(site, false);
     await notify(tab.id, { kind: "pending", title: "Contacting your phone…", detail: site });
     // A quick status check first: it starts the helper if needed and catches setup problems early.
     const status = await askHelper({ cmd: "status" });
-    if (status.event === "error") return await fail(tab.id, status);
-    if (status.state === "not_paired" || status.state === "pairing") return await fail(tab.id, { code: "not_paired" });
+    if (status.event === "error") return await failed(status);
+    if (status.state === "not_paired" || status.state === "pairing") return await failed({ code: "not_paired" });
     await notify(tab.id, {
       kind: "pending",
       title: status.state === "connected" ? "Check your phone" : "Connecting to your phone…",
@@ -83,10 +99,12 @@ async function fillFromPhone(tab, pointedAt = false) {
     const r = await askHelper({ cmd: "get_code", origin: url.origin, ...(username && { username }), ...(icon && { icon }) });
     // The phone keeps the icon only when you approve (so it belongs to one of your accounts).
     if (icon && r.event === "code") await markIconSent(url.href);
-    if (r.event !== "code") return await fail(tab.id, r);
+    if (r.event !== "code") return await failed(r);
 
-    const [{ result }] = await chrome.scripting.executeScript({
-      target: { tabId: tab.id, frameIds: [0] },
+    const target = { tabId: tab.id, frameIds: [0] };
+    await chrome.scripting.executeScript({ target, files: ["boxes.js"] });
+    const [{ result: { result, sure } }] = await chrome.scripting.executeScript({
+      target,
       func: fillCode,
       args: [url.origin, r.code, pointedAt],
     });
@@ -103,7 +121,7 @@ async function fillFromPhone(tab, pointedAt = false) {
         title: "Code filled",
         detail: `Code${account} entered.`,
         validUntil: r.valid_until,
-        offer: await rememberOffer(r),
+        offer: (sure && (await automaticOffer(url))) || (await rememberOffer(r)),
       });
     } else {
       await notify(tab.id, {
@@ -122,22 +140,45 @@ async function fillFromPhone(tab, pointedAt = false) {
   }
 }
 
+/** Offer to ask the phone without a click at this address, once. Only where auto.js would see the box. */
+async function automaticOffer(url) {
+  if (url.port || (await automaticHosts()).includes(url.host) || (await declinedHosts()).includes(url.host)) return undefined;
+  return {
+    text: `Next time, let your phone ask by itself as soon as ${url.host} shows the code box? You still approve every code.`,
+    yes: "Ask automatically",
+    message: { type: "automatic-offer" },
+  };
+}
+
 /** Offer "remember which account" only where the phone has several accounts, once per site. */
 async function rememberOffer(reply) {
   const site = reply.site;
   if (!reply.multiple_accounts || !site) return undefined;
   if ((await allowedSites()).includes(site) || (await declinedSites()).includes(site)) return undefined;
-  return { site };
+  return {
+    text:
+      `Your phone has more than one account for ${site}. Let the extension note the username ` +
+      `you sign in with here, so the matching code is picked automatically? Only the username, nothing else.`,
+    yes: "Match by username",
+    message: { type: "remember-offer", site },
+  };
 }
 
-async function fail(tabId, reply) {
+/** `automatic`: nobody clicked, so don't open tabs. `pause`: it won't ask by itself here for now. */
+async function fail(tabId, reply, { automatic = false, pause = false } = {}) {
   const { title, detail, setup } = describeError(reply);
-  if (setup) openSetup();
-  await notify(tabId, { kind: "error", title, detail: setup ? `${detail} Setup help is open in a new tab.` : detail });
+  if (setup && !automatic) openSetup();
+  const more = pause
+    ? " Your phone won't be asked automatically here until you click the extension's icon."
+    : setup && !automatic
+      ? " Setup help is open in a new tab."
+      : "";
+  await notify(tabId, { kind: "error", title, detail: detail + more });
 }
 
 // Runs inside the page: the status card. Self-contained. Re-rendering updates the same card.
-// card = { kind: "pending" | "ok" | "error", title, detail?, code?, validUntil? (unix ms), offer?: { site } }
+// card = { kind: "pending" | "ok" | "error", title, detail?, code?, validUntil? (unix ms), offer? }
+// offer = { text, yes: the accepting button, message: sent back with `accept` added }
 function renderCard(card) {
   let host = window.__otpFromPhoneCard; // an isolated-world global: page scripts can't see it
   if (!host?.isConnected) {
@@ -197,7 +238,7 @@ function renderCard(card) {
         <div class="timer" hidden></div>
         <div class="offer" hidden>
           <p></p>
-          <div class="row"><button class="no">No thanks</button><button class="yes">Match by username</button></div>
+          <div class="row"><button class="no">No thanks</button><button class="yes"></button></div>
         </div>
       </div>`;
     const $ = (s) => root.querySelector(s);
@@ -213,7 +254,7 @@ function renderCard(card) {
       }
     });
     const answer = (accept) => {
-      chrome.runtime.sendMessage({ type: "remember-offer", site: host.offerSite, accept });
+      chrome.runtime.sendMessage({ ...host.offer.message, accept });
       $(".offer").hidden = true;
       if (!accept) host.hideTimer = setTimeout(() => host.remove(), 1500);
     };
@@ -260,12 +301,11 @@ function renderCard(card) {
     host.tick = setInterval(update, 1000);
   }
 
-  host.offerSite = card.offer?.site;
+  host.offer = card.offer;
   $(".offer").hidden = !card.offer;
   if (card.offer) {
-    $(".offer p").textContent =
-      `Your phone has more than one account for ${card.offer.site}. Let the extension note the username ` +
-      `you sign in with here, so the matching code is picked automatically? Only the username, nothing else.`;
+    $(".offer p").textContent = card.offer.text;
+    $(".offer .yes").textContent = card.offer.yes;
   }
 
   // Waiting stays up; a filled code goes quickly; a code to copy, an offer or an error stays longer.
@@ -275,42 +315,58 @@ function renderCard(card) {
 
 chrome.action.onClicked.addListener((tab) => fillFromPhone(tab));
 
+/** auto.js saw a code box in `tab`. */
+async function codeBoxAppeared(tab) {
+  const { protocol, host } = new URL(tab.url);
+  if (protocol !== "https:" || !tab.active || !(await mayAskAutomatically(host)) || inFlight.has(tab.id)) return;
+  await fillFromPhone(tab, { automatic: true });
+}
+
+/** Chrome's permission prompt needs a click on an extension page. */
+function openPermissionPage(query) {
+  chrome.windows.create({
+    url: chrome.runtime.getURL(`remember.html?${new URLSearchParams(query)}`),
+    type: "popup",
+    width: 480,
+    height: 560, // both questions fit without scrolling to the buttons
+  });
+}
+
 chrome.runtime.onMessage.addListener((msg, sender) => {
   if (sender.id !== chrome.runtime.id || !sender.tab?.url) return;
-  if (msg.type === "username" && typeof msg.value === "string") {
+  if (msg.type === "code-box" && sender.frameId === 0) {
+    codeBoxAppeared(sender.tab);
+  } else if (msg.type === "automatic-offer" && sender.frameId === 0) {
+    const { host } = new URL(sender.tab.url); // from the tab, not the page's message
+    if (msg.accept) openPermissionPage({ automatic: host });
+    else setAutomatic(host, false);
+  } else if (msg.type === "username" && typeof msg.value === "string") {
     // From watch.js, which only runs on allowed sites; noteUsername checks the site again.
     noteUsername(new URL(sender.tab.url).host, msg.value.slice(0, 200));
   } else if (msg.type === "remember-offer" && /^[a-z0-9.-]+$/.test(msg.site ?? "")) {
-    // From the card's buttons. Chrome's permission prompt needs a click on an extension page.
-    if (msg.accept) {
-      chrome.windows.create({
-        url: chrome.runtime.getURL(`remember.html?site=${encodeURIComponent(msg.site)}`),
-        type: "popup",
-        width: 480,
-        height: 420,
-      });
-    } else {
-      setDeclined(msg.site, true);
-    }
+    // From the card's buttons.
+    if (msg.accept) openPermissionPage({ site: msg.site });
+    else setDeclined(msg.site, true);
   }
 });
 
-// Keep watch.js registered on exactly the sites the user allowed.
-chrome.permissions.onAdded.addListener(syncWatchers);
-chrome.permissions.onRemoved.addListener(syncWatchers);
-chrome.runtime.onStartup.addListener(syncWatchers);
+// Keep watch.js and auto.js registered on exactly the sites the user allowed each on.
+const syncScripts = () => Promise.all([syncWatchers(), syncAutomatic()]);
+chrome.permissions.onAdded.addListener(syncScripts);
+chrome.permissions.onRemoved.addListener(syncScripts);
+chrome.runtime.onStartup.addListener(syncScripts);
 
 chrome.runtime.onInstalled.addListener(({ reason }) => {
   chrome.contextMenus.create({ id: "fill-otp", title: "Fill code from phone", contexts: ["editable"] });
   chrome.contextMenus.create({ id: "setup", title: "Setup and status", contexts: ["action"] });
-  chrome.contextMenus.create({ id: "remembered", title: "Remembered usernames…", contexts: ["action"] });
+  chrome.contextMenus.create({ id: "remembered", title: "Site settings…", contexts: ["action"] });
   if (reason === "install") openSetup();
-  syncWatchers();
+  syncScripts();
 });
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === "setup") return openSetup();
-  if (info.menuItemId === "remembered") return chrome.tabs.create({ url: SETUP_URL + "#remembered" });
+  if (info.menuItemId === "remembered") return chrome.tabs.create({ url: SETUP_URL + "#sites" });
   if (info.menuItemId !== "fill-otp" || !tab) return;
   if (info.frameId) {
     // The origin rule is about the top-level page; a field inside a frame is not filled.
@@ -321,5 +377,5 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
     });
     return;
   }
-  fillFromPhone(tab, true);
+  fillFromPhone(tab, { pointedAt: true });
 });

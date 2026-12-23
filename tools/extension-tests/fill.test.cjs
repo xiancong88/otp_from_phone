@@ -1,10 +1,8 @@
-// Which box the code goes into (extension/fill.js), in a real browser.
-//
-//   npm install --no-save playwright-core && node --test tools/extension-tests/fill.test.cjs
-//
-// Uses the installed Chrome, or the browser at $CHROME.
+// Which box the code goes into (extension/boxes.js and fill.js), in a real browser.
+// How to run: see automatic.test.cjs.
 const { after, before, test } = require("node:test");
 const assert = require("node:assert");
+const path = require("node:path");
 const { chromium } = require("playwright-core");
 
 const ORIGIN = "https://site.example";
@@ -13,7 +11,7 @@ let browser, page, fillCode, html;
 before(async () => {
   ({ fillCode } = await import("../../extension/fill.js"));
   const { CHROME } = process.env;
-  browser = await chromium.launch(CHROME ? { executablePath: CHROME } : { channel: "chrome" });
+  browser = await chromium.launch(CHROME ? { executablePath: CHROME } : { channel: "chromium" });
   page = await browser.newPage();
   await page.route("**/*", (r) => r.fulfill({ contentType: "text/html", body: html }));
 });
@@ -24,7 +22,8 @@ async function fill(body, { pointedAt = false, origin = ORIGIN } = {}) {
   html = `<!doctype html><body>${body}`;
   await page.goto(ORIGIN);
   await page.evaluate(() => document.querySelector("[data-focus]")?.focus());
-  const result = await page.evaluate(`(${fillCode})(${JSON.stringify(origin)}, "123456", ${pointedAt})`);
+  await page.addScriptTag({ path: path.join(__dirname, "../../extension/boxes.js") });
+  const { result } = await page.evaluate(`(${fillCode})(${JSON.stringify(origin)}, "123456", ${pointedAt})`);
   const filled = await page.evaluate(() =>
     Object.fromEntries([...document.querySelectorAll("input")].filter((i) => i.value).map((i) => [i.id, i.value])));
   return { result, filled };

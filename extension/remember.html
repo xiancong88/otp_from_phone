@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Match codes by username</title>
+  <title>OTP from phone</title>
   <style>
     :root { --bg: #fff; --fg: #1f1f1f; --muted: #5f6368; --accent: #1a73e8; --line: #dadce0; color-scheme: light dark; }
     @media (prefers-color-scheme: dark) { :root { --bg: #202124; --fg: #e8eaed; --muted: #9aa0a6; --accent: #8ab4f8; --line: #3c4043; } }
@@ -18,19 +18,34 @@
   </style>
 </head>
 <body>
-  <h1>Match codes by username on <span id="site"></span>?</h1>
-  <p>Your phone has more than one account for this site. If the extension knows which username you
-    signed in with, your phone picks the matching code automatically.</p>
-  <ul>
-    <li><strong>Only the username</strong> (or email) you type when signing in. Nothing else: not your
-      password, not the page's content, not your browsing.</li>
-    <li>Only on <strong class="site"></strong>. No other site.</li>
-    <li>Used only to pick the matching account on your phone. Kept in memory for 15 minutes, then
-      forgotten; never saved to disk or sent anywhere else.</li>
-    <li>Turn it off any time: right-click the extension's icon &rarr; <em>Remembered usernames</em> &rarr; Stop.</li>
-  </ul>
-  <p>Chrome will then ask to allow access to this site. Its wording ("read and change your data")
-    is Chrome's standard text for any site access; the extension only reads the username field.</p>
+  <section id="username" hidden>
+    <h1>Match codes by username on <span class="site"></span>?</h1>
+    <p>Your phone has more than one account for this site. If the extension knows which username you
+      signed in with, your phone picks the matching code automatically.</p>
+    <ul>
+      <li><strong>Only the username</strong> (or email) you type when signing in. Nothing else: not your
+        password, not the page's content, not your browsing.</li>
+      <li>Only on <strong class="site"></strong>. No other site.</li>
+      <li>Used only to pick the matching account on your phone. Kept in memory for 15 minutes, then
+        forgotten; never saved to disk or sent anywhere else.</li>
+      <li>Turn it off any time: right-click the extension's icon &rarr; <em>Site settings</em> &rarr; Stop.</li>
+    </ul>
+    <p>Chrome will then ask to allow access to this site. Its wording ("read and change your data")
+      is Chrome's standard text for any site access; the extension only reads the username field.</p>
+  </section>
+  <section id="automatic" hidden>
+    <h1>Ask your phone automatically on <span class="site"></span>?</h1>
+    <p>When this site shows its code box, your phone asks you by itself. No click needed on the computer.</p>
+    <ul>
+      <li><strong>You still approve every code</strong> on your phone.</li>
+      <li>Only at <strong class="site"></strong>, only for the page you are looking at, and once per page.</li>
+      <li>If you decline or don't answer, it stops asking there until you click the extension's icon again.</li>
+      <li>Your phone asked and you aren't signing in? Decline.</li>
+      <li>Turn it off any time: right-click the extension's icon &rarr; <em>Site settings</em> &rarr; Turn off.</li>
+    </ul>
+    <p>Chrome will then ask to allow access to this site. Its wording ("read and change your data")
+      is Chrome's standard text for any site access; the extension only looks for the code box.</p>
+  </section>
   <div class="row">
     <button id="no">No thanks</button>
     <button id="yes" class="primary">Allow</button>

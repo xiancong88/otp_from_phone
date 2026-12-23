@@ -15,7 +15,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
       - run: cargo test --workspace
-      - run: npm install --no-save --no-package-lock playwright-core@1 && node --test tools/extension-tests/fill.test.cjs
+      - run: npm install --no-save --no-package-lock playwright-core@1 && npx playwright-core install --no-shell chromium
+      - run: node --test tools/extension-tests/fill.test.cjs tools/extension-tests/automatic.test.cjs
 
   windows:
     runs-on: windows-latest

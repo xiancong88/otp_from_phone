@@ -27,9 +27,12 @@ fn default_ids() -> Vec<&'static str> {
     [EXTENSION_ID, STORE_EXTENSION_ID].into_iter().filter(|id| !id.is_empty()).collect()
 }
 /// The extension, built into the helper so `setup` can install both from one file.
-const EXTENSION_FILES: [(&str, &[u8]); 16] = [
+const EXTENSION_FILES: [(&str, &[u8]); 19] = [
     ("manifest.json", include_bytes!("../../extension/manifest.json")),
     ("background.js", include_bytes!("../../extension/background.js")),
+    ("automatic.js", include_bytes!("../../extension/automatic.js")),
+    ("auto.js", include_bytes!("../../extension/auto.js")),
+    ("boxes.js", include_bytes!("../../extension/boxes.js")),
     ("fill.js", include_bytes!("../../extension/fill.js")),
     ("native.js", include_bytes!("../../extension/native.js")),
     ("setup.html", include_bytes!("../../extension/setup.html")),
