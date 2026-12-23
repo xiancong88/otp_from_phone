@@ -1,0 +1,11 @@
+# Deliberately NOT a workspace member: the bindgen CLI pulls in many dependencies and wants a
+# recent Rust toolchain. Run it from this directory (see android/README.md).
+[workspace]
+
+[package]
+name = "uniffi-bindgen"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+uniffi = { version = "0.28", features = ["cli"] }

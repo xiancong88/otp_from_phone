@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="otp_primary">#B5C4FF</color>
+    <color name="otp_on_primary">#002A78</color>
+    <color name="otp_primary_container">#1E40AF</color>
+    <color name="otp_on_primary_container">#DCE1FF</color>
+    <color name="otp_secondary_container">#3F4759</color>
+    <color name="otp_on_secondary_container">#DDE1F9</color>
+
+    <color name="status_ok">#81C995</color>
+    <color name="status_wait">#FDD663</color>
+    <color name="status_bad">#FFB4AB</color>
+</resources>

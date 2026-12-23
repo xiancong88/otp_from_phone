@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "OTP from phone",
+  "version": "0.5.0",
+  "description": "Fills the TOTP code for the current site after you approve it on your phone.",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxK2oruwTxYuC/88wrzFRmGGGAvMW3hm6q0xKn1oiCJMxvL9lHcZgBc+Ts/CXj0KTj101cw1EAI69TV/RZyyjFJgdzyeTSKqryFGTAIrL58BWX4D3KAJL5O9Z2wx/gf2+eOqGUNChNdrfQN11EwM0mxg2FwXHxUG+rc+p2jDkLVr0bEtYV6P8vqTxpsQnIGcB9G615ZYrhIGaVLB2ZkL38waK6GU+il4nktImFOtUl2FEbP5K9UAzd/FWA9D6d2XWUx3AJVEcC+NHyO0Lmz47cIC/rmQRVxk0ZkyFZpLIvUtyBuBMK4B51Bhqpn543IJvpd4RvFwgB/Nf42ttkGApAwIDAQAB",
+  "permissions": ["nativeMessaging", "activeTab", "scripting", "contextMenus", "storage", "favicon"],
+  "optional_host_permissions": ["https://*/*"],
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": {
+    "default_title": "Fill code from phone",
+    "default_icon": { "16": "icons/16.png", "32": "icons/32.png" }
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": { "default": "Alt+Shift+O" },
+      "description": "Fill code from phone"
+    }
+  }
+}

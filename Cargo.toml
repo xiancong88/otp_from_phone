@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = ["crates/otp_from_phone_proto", "crates/otp_from_phone_ffi", "helper"]
+
+[workspace.package]
+edition = "2021"
+version = "0.5.0"
+license = "GPL-3.0-or-later"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true

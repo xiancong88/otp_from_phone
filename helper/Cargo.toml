@@ -1,0 +1,24 @@
+[package]
+name = "otp_from_phone_helper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+# File::try_lock (daemon.lock)
+rust-version = "1.89"
+
+[dependencies]
+otp_from_phone_proto = { path = "../crates/otp_from_phone_proto" }
+btleplug = "0.11"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "net", "io-util", "sync", "signal"] }
+futures = "0.3"
+uuid = "1"
+anyhow = "1"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+getrandom = "0.2"
+base64 = "0.22"
+
+[dev-dependencies]
+base64 = "0.22"
+sha2 = "0.10"

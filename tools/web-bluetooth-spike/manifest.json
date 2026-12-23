@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "OTP from phone spike",
+  "version": "0.1",
+  "description": "Spike: test Web Bluetooth round-trips to a phone from an extension page.",
+  "action": { "default_title": "Open BLE spike" },
+  "background": { "service_worker": "background.js" }
+}

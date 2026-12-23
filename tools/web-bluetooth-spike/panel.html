@@ -1,0 +1,26 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>OTP from phone spike</title>
+  <style>
+    body { font: 14px system-ui, sans-serif; margin: 24px; max-width: 640px; }
+    button, input { font: inherit; padding: 6px 10px; margin: 0 6px 8px 0; }
+    pre { background: #111; color: #9f9; padding: 12px; min-height: 220px; overflow: auto; }
+  </style>
+</head>
+<body>
+  <h3>OTP from phone spike</h3>
+  <div>
+    <button id="pair">1. Pair (chooser)</button>
+    <button id="reconnect">2. Reconnect (no chooser)</button>
+    <button id="disconnect">Disconnect</button>
+  </div>
+  <div>
+    <input id="domain" value="example.com">
+    <button id="request">3. Request code</button>
+  </div>
+  <pre id="log"></pre>
+  <script src="panel.js"></script>
+</body>
+</html>

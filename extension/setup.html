@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OTP from phone: setup</title>
+  <style>
+    :root {
+      --bg: #f8f9fa; --card: #fff; --fg: #1f1f1f; --muted: #5f6368; --line: #dadce0; --chip: #f1f3f4;
+      --ok: #137333; --warn: #b06000; --err: #c5221f; --accent: #1a73e8;
+      color-scheme: light dark;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #17181a; --card: #202124; --fg: #e8eaed; --muted: #9aa0a6; --line: #3c4043; --chip: #303134;
+              --ok: #81c995; --warn: #fdd663; --err: #f28b82; --accent: #8ab4f8; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    main { max-width: 640px; margin: 0 auto; padding: 40px 16px 64px; }
+    header { display: flex; gap: 14px; align-items: center; margin-bottom: 24px; }
+    header img { width: 48px; height: 48px; }
+    h1 { font-size: 24px; margin: 0; }
+    header p { margin: 2px 0 0; color: var(--muted); }
+    h2 { font-size: 16px; margin: 32px 0 12px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+    ol.steps { list-style: none; margin: 0; padding: 0; }
+    .steps > li { display: grid; grid-template-columns: 28px 1fr; gap: 2px 12px; padding: 16px; }
+    .steps > li + li { border-top: 1px solid var(--line); }
+    .mark { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 14px;
+            font-weight: 700; grid-row: span 2; background: var(--chip); color: var(--muted); }
+    .ok .mark { background: var(--ok); color: var(--card); }
+    .warn .mark { background: var(--warn); color: var(--card); }
+    .err .mark { background: var(--err); color: var(--card); }
+    .name { font-weight: 600; }
+    .info { color: var(--muted); }
+    .info p { margin: 4px 0; }
+    .cmd { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+    code { font: 13px ui-monospace, "Cascadia Mono", Consolas, monospace; background: var(--chip);
+           padding: 6px 10px; border-radius: 6px; color: var(--fg); overflow-wrap: anywhere; }
+    button { font: inherit; cursor: pointer; border-radius: 8px; border: 1px solid var(--line);
+             background: var(--card); color: var(--fg); padding: 6px 12px; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: var(--card); font-weight: 600; padding: 8px 16px; }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .row { display: flex; gap: 12px; align-items: center; margin-top: 16px; }
+    .row .info { font-size: 13px; }
+    ul.use { margin: 0; padding: 16px 16px 16px 36px; }
+    ul.use li { margin: 6px 0; }
+    kbd { font: 12px ui-monospace, Consolas, monospace; border: 1px solid var(--line); border-bottom-width: 2px;
+          border-radius: 4px; padding: 1px 6px; background: var(--chip); }
+    a { color: var(--accent); }
+    .pairbox { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; margin: 8px 0; }
+    .qr { width: 220px; height: 220px; background: #fff; border-radius: 8px; padding: 6px; border: 1px solid var(--line); }
+    ol.how { margin: 0; padding-left: 20px; color: var(--fg); flex: 1 1 220px; }
+    ol.how li { margin: 4px 0; }
+    .timer { font-size: 13px; }
+    .qr.small { width: 150px; height: 150px; }
+    details { margin-top: 8px; font-size: 13px; }
+    summary { cursor: pointer; }
+    a.button { display: inline-block; text-decoration: none; }
+    ul.sites { list-style: none; margin: 0; padding: 0; }
+    ul.sites li { display: flex; align-items: center; gap: 12px; padding: 12px 16px; }
+    ul.sites li + li { border-top: 1px solid var(--line); }
+    ul.sites .name { flex: 1; font-weight: 600; }
+    ul.sites .state { color: var(--muted); font-size: 13px; }
+    .note { font-size: 13px; margin: 8px 4px 0; }
+    .support { padding: 16px; }
+    .support p { margin: 0 0 12px; color: var(--muted); }
+    .support .buttons { display: flex; flex-wrap: wrap; gap: 10px; }
+    a.give { display: inline-block; padding: 8px 16px; border-radius: 8px; font-weight: 600;
+             text-decoration: none; color: #fff; }
+    a.give:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    a.bmc { background: #ffdd00; color: #000; } /* Buy Me a Coffee yellow, with its black text */
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <img src="icons/128.png" alt="">
+      <div>
+        <h1>OTP from phone</h1>
+        <p>Fill sign-in codes from your phone with one click.</p>
+      </div>
+    </header>
+
+    <div class="card">
+      <ol class="steps">
+        <li id="step-helper"><span class="mark">1</span><span class="name">Helper app on this computer</span><div class="info">Checking…</div></li>
+        <li id="step-app"><span class="mark">2</span><span class="name">OTP from phone app on your phone</span><div class="info">Checking…</div></li>
+        <li id="step-paired"><span class="mark">3</span><span class="name">Phone paired</span><div class="info">Checking…</div></li>
+        <li id="step-link"><span class="mark">4</span><span class="name">Phone connection</span><div class="info">Checking…</div></li>
+        <li id="step-pin"><span class="mark">5</span><span class="name">Extension pinned to the toolbar</span><div class="info">Checking…</div></li>
+      </ol>
+    </div>
+    <div class="row">
+      <button class="primary" id="recheck">Check again</button>
+      <span class="info" id="checked"></span>
+    </div>
+
+    <h2>How to use it</h2>
+    <div class="card">
+      <ul class="use">
+        <li>On a page asking for a sign-in code, click the <strong>OTP from phone</strong> icon in the toolbar,</li>
+        <li>or press <span id="shortcut"><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd></span>,</li>
+        <li>or right-click the code box and choose <strong>Fill code from phone</strong>.</li>
+        <li>Then tap the notification on your phone and approve with your fingerprint. The code is filled in for you.</li>
+      </ul>
+    </div>
+
+    <section id="remembered">
+      <h2>Remembered usernames</h2>
+      <div class="card">
+        <ul class="sites" id="rememberedList"></ul>
+      </div>
+      <p class="info note">Offered only on sites where your phone has several accounts. On sites you allow,
+        the extension notes only the username you sign in with (nothing else, kept in memory for 15 minutes)
+        so your phone picks the matching code automatically. <strong>Stop</strong> removes the extension's
+        access to that site. Chrome also lists it: right-click the extension's icon &rarr;
+        <em>This can read and change site data</em>.</p>
+    </section>
+
+    <section id="support" hidden>
+      <h2>Support OTP from phone</h2>
+      <div class="card support">
+        <p>OTP from phone is free, with no ads and no tracking. If it saves you time at every sign-in,
+          you can support its development. Thank you!</p>
+        <div class="buttons">
+          <a class="give bmc" id="bmc" target="_blank" rel="noopener" hidden>☕ Buy me a coffee</a>
+        </div>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="setup.js"></script>
+</body>
+</html>

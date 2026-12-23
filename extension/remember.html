@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Match codes by username</title>
+  <style>
+    :root { --bg: #fff; --fg: #1f1f1f; --muted: #5f6368; --accent: #1a73e8; --line: #dadce0; color-scheme: light dark; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #202124; --fg: #e8eaed; --muted: #9aa0a6; --accent: #8ab4f8; --line: #3c4043; } }
+    body { margin: 0; padding: 20px 22px; background: var(--bg); color: var(--fg); font: 14px/1.5 system-ui, "Segoe UI", Roboto, sans-serif; }
+    h1 { font-size: 18px; margin: 0 0 8px; }
+    p { margin: 0 0 10px; color: var(--muted); }
+    ul { margin: 0 0 16px; padding-left: 20px; }
+    li { margin: 3px 0; }
+    .row { display: flex; gap: 10px; justify-content: flex-end; }
+    button { font: inherit; border-radius: 8px; padding: 8px 16px; cursor: pointer; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
+    button.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); font-weight: 600; }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  </style>
+</head>
+<body>
+  <h1>Match codes by username on <span id="site"></span>?</h1>
+  <p>Your phone has more than one account for this site. If the extension knows which username you
+    signed in with, your phone picks the matching code automatically.</p>
+  <ul>
+    <li><strong>Only the username</strong> (or email) you type when signing in. Nothing else: not your
+      password, not the page's content, not your browsing.</li>
+    <li>Only on <strong class="site"></strong>. No other site.</li>
+    <li>Used only to pick the matching account on your phone. Kept in memory for 15 minutes, then
+      forgotten; never saved to disk or sent anywhere else.</li>
+    <li>Turn it off any time: right-click the extension's icon &rarr; <em>Remembered usernames</em> &rarr; Stop.</li>
+  </ul>
+  <p>Chrome will then ask to allow access to this site. Its wording ("read and change your data")
+    is Chrome's standard text for any site access; the extension only reads the username field.</p>
+  <div class="row">
+    <button id="no">No thanks</button>
+    <button id="yes" class="primary">Allow</button>
+  </div>
+  <script type="module" src="remember-page.js"></script>
+</body>
+</html>

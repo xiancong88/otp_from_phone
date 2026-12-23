@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Same blue as the extension's icon. -->
+    <color name="ic_launcher_background">#2563EB</color>
+
+    <!-- Fallback palette (Android 11 and older; newer phones use colours from the wallpaper). -->
+    <color name="otp_primary">#1D4ED8</color>
+    <color name="otp_on_primary">#FFFFFF</color>
+    <color name="otp_primary_container">#DCE1FF</color>
+    <color name="otp_on_primary_container">#00174B</color>
+    <color name="otp_secondary_container">#DDE1F9</color>
+    <color name="otp_on_secondary_container">#151B2C</color>
+
+    <color name="status_ok">#1E8E3E</color>
+    <color name="status_wait">#B06000</color>
+    <color name="status_bad">#BA1A1A</color>
+</resources>
