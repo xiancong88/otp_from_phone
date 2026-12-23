@@ -1,6 +1,7 @@
 package com.otpfromphone.bluetooth
 
 import android.annotation.SuppressLint
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -68,6 +69,8 @@ class GattService : Service() {
         const val MIN_VALIDITY_MS = 2_000L
         const val NO_ACCOUNTS_NOTIF = 2
         const val PAIRING_WINDOW_MS = 120_000L
+        /** After a computer's connection ends, stay quick to find for this long (see [advertiseMode]). */
+        const val EXPECT_BACK_MS = 120_000L
 
         @Volatile var instance: GattService? = null
     }
@@ -147,6 +150,7 @@ class GattService : Service() {
     override fun onDestroy() {
         instance = null
         unregisterReceiver(btReceiver)
+        getSystemService(AlarmManager::class.java).cancel(advertiseLess)
         stopServer(updateStatus = false) // the service is going away: no notification to update
         super.onDestroy()
     }
@@ -209,6 +213,7 @@ class GattService : Service() {
     private fun stopServer(updateStatus: Boolean = true) {
         advertiser?.let { a -> runCatching { a.stopAdvertising(advertiseCallback) } } // throws if BT is already off
         advertiser = null
+        advertisingMode = null
         gattServer?.close()
         gattServer = null
         rsp = null
@@ -217,9 +222,41 @@ class GattService : Service() {
         if (updateStatus) setStatus("Bluetooth is off. Turn it on to receive code requests.", Health.PROBLEM)
     }
 
+    /** A computer may be about to (re)connect until then, by SystemClock.elapsedRealtime(). */
+    @Volatile private var expectUntil = 0L
+    /** The mode advertising was last started in, or null. */
+    private var advertisingMode: Int? = null
+    /** Computers connected at the last [showLinkStatus]. */
+    @Volatile private var connected = 0
+    private val advertiseLess = AlarmManager.OnAlarmListener { startAdvertising() }
+
+    /**
+     * How often to call out. The phone does this all day, mostly with no computer near, so by default
+     * it is as rarely as Android offers, once a second: that still gets it found within a few seconds.
+     * More often only while someone is likely waiting for it.
+     */
+    private fun advertiseMode() = when {
+        phone.isPairing() -> AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY // 10 a second
+        phone.connectedCount() == 0u && SystemClock.elapsedRealtime() < expectUntil ->
+            AdvertiseSettings.ADVERTISE_MODE_BALANCED // 4 a second
+        else -> AdvertiseSettings.ADVERTISE_MODE_LOW_POWER // 1 a second
+    }
+
+    /** A computer is likely to connect soon (one just lost its connection, or Bluetooth came on). */
+    private fun expectComputer() {
+        expectUntil = SystemClock.elapsedRealtime() + EXPECT_BACK_MS
+        // Back to calling out rarely after that. An alarm, as timers stand still while the phone sleeps.
+        getSystemService(AlarmManager::class.java)
+            .set(AlarmManager.ELAPSED_REALTIME_WAKEUP, expectUntil, "otp_from_phone:advertise-less", advertiseLess, main)
+    }
+
+    /** Advertise, in the mode that fits now. Call whenever that may have changed; harmless to repeat. */
+    @Synchronized
     private fun startAdvertising() {
+        val advertiser = advertiser ?: return // Bluetooth is off
+        val mode = advertiseMode()
         val settings = AdvertiseSettings.Builder()
-            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+            .setAdvertiseMode(mode)
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
             .setConnectable(true)
             .setTimeout(0)
@@ -229,7 +266,12 @@ class GattService : Service() {
             .setIncludeDeviceName(false)
             .addServiceUuid(ParcelUuid(SERVICE_UUID))
             .build()
-        advertiser?.startAdvertising(settings, data, advertiseCallback)
+        // Both throw while Bluetooth is being switched off; btReceiver deals with that in a moment.
+        runCatching {
+            if (advertisingMode != null && advertisingMode != mode) advertiser.stopAdvertising(advertiseCallback)
+            advertisingMode = mode
+            advertiser.startAdvertising(settings, data, advertiseCallback)
+        }.onFailure { UiLog.d("could not advertise: ${it.message}") }
     }
 
     private val advertiseCallback = object : AdvertiseCallback() {
@@ -249,7 +291,9 @@ class GattService : Service() {
     private val serverCallback = object : BluetoothGattServerCallback() {
         override fun onServiceAdded(status: Int, service: BluetoothGattService) {
             UiLog.d("Service added (status $status)")
-            if (status == BluetoothGatt.GATT_SUCCESS) startAdvertising()
+            if (status != BluetoothGatt.GATT_SUCCESS) return
+            expectComputer()
+            startAdvertising()
         }
 
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
@@ -336,6 +380,7 @@ class GattService : Service() {
             is PhoneEvent.SessionOpened -> {
                 UiLog.d("Noise session opened with ${Vault.fingerprint(e.helper)}")
                 showLinkStatus()
+                startAdvertising() // connected: less often will do
             }
             is PhoneEvent.Hello -> UiLog.d("hello from helper ${e.app}")
             is PhoneEvent.UnknownHelperRejected -> UiLog.d("unknown helper rejected (silent)")
@@ -348,11 +393,13 @@ class GattService : Service() {
                 // Persist first: the engine already trusts this key for the rest of this process.
                 Vault.addHelper(this, e.helper)
                 main.removeCallbacks(pairingTimeout)
+                startAdvertising()
                 UiLog.d("PAIRED with laptop ${Vault.fingerprint(e.helper)} (the laptop prints the same)")
             }
             is PhoneEvent.PairingAttemptFailed -> UiLog.d("pairing attempt failed; ${e.remaining} attempt(s) left")
             is PhoneEvent.PairingClosed -> {
                 main.removeCallbacks(pairingTimeout)
+                startAdvertising()
                 UiLog.d("pairing closed: ${e.reason}")
             }
             is PhoneEvent.ChannelError -> {
@@ -360,7 +407,7 @@ class GattService : Service() {
                 dropLink(conn)
             }
             is PhoneEvent.RequestCancelled -> main.post {
-                UiLog.d("get_code #${e.id} cancelled: its connection is gone")
+                UiLog.d("get_code #${e.id} cancelled: the computer gave it up, or its connection is gone")
                 closeRequest(e.id.toLong())
             }
             is PhoneEvent.ApprovalRequested -> {
@@ -403,7 +450,10 @@ class GattService : Service() {
 
     private fun showLinkStatus() {
         if (gattServer == null) return // Bluetooth is off, and the status says so
-        when (val n = phone.connectedCount().toInt()) {
+        val n = phone.connectedCount().toInt()
+        if (n < connected) expectComputer() // one of ours was lost; not for every stranger passing by
+        connected = n
+        when (n) {
             0 -> setStatus("Ready. Waiting for your computer.", Health.READY)
             1 -> setStatus("Connected to your computer.", Health.CONNECTED)
             else -> setStatus("Connected to $n computers.", Health.CONNECTED)
@@ -428,6 +478,7 @@ class GattService : Service() {
 
     private val pairingTimeout = Runnable {
         phone.cancelPairing()
+        startAdvertising()
         UiLog.d("pairing window expired (120 s); QR code is now useless")
     }
 
@@ -439,6 +490,7 @@ class GattService : Service() {
         return try {
             engine { phone.beginPairing(uri) } // throws on a bad code, before anything is dropped
             dropAllLinks() // pairing replaces every current session (pairing mode survives this)
+            startAdvertising()
             main.removeCallbacks(pairingTimeout)
             main.postDelayed(pairingTimeout, PAIRING_WINDOW_MS)
             UiLog.d("PAIRING MODE open for 120 s: the computer connects by itself within a few seconds")
@@ -459,6 +511,7 @@ class GattService : Service() {
     fun cancelPairing() {
         main.removeCallbacks(pairingTimeout)
         phone.cancelPairing()
+        startAdvertising()
         UiLog.d("pairing cancelled")
     }
 
