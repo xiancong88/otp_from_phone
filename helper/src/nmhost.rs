@@ -27,9 +27,10 @@ fn default_ids() -> Vec<&'static str> {
     [EXTENSION_ID, STORE_EXTENSION_ID].into_iter().filter(|id| !id.is_empty()).collect()
 }
 /// The extension, built into the helper so `setup` can install both from one file.
-const EXTENSION_FILES: [(&str, &[u8]); 15] = [
+const EXTENSION_FILES: [(&str, &[u8]); 16] = [
     ("manifest.json", include_bytes!("../../extension/manifest.json")),
     ("background.js", include_bytes!("../../extension/background.js")),
+    ("fill.js", include_bytes!("../../extension/fill.js")),
     ("native.js", include_bytes!("../../extension/native.js")),
     ("setup.html", include_bytes!("../../extension/setup.html")),
     ("setup.js", include_bytes!("../../extension/setup.js")),
@@ -489,6 +490,26 @@ mod tests {
             .map(|n| (b'a' + n) as char)
             .collect();
         assert_eq!(id, EXTENSION_ID);
+    }
+
+    /// A file missing from the list would be missing from everyone's installed extension.
+    #[test]
+    fn every_extension_file_is_built_in() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../extension");
+        let (mut on_disk, mut dirs) = (Vec::new(), vec![root.clone()]);
+        while let Some(dir) = dirs.pop() {
+            for path in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+                if path.is_dir() {
+                    dirs.push(path);
+                } else {
+                    on_disk.push(path.strip_prefix(&root).unwrap().to_str().unwrap().replace('\\', "/"));
+                }
+            }
+        }
+        on_disk.sort();
+        let mut built_in = EXTENSION_FILES.map(|(name, _)| name.to_string());
+        built_in.sort();
+        assert_eq!(on_disk, built_in);
     }
 
     #[test]

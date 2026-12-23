@@ -12,6 +12,7 @@
 // extension note the username on the login page; it is sent as a hint with the code request.
 
 import { askHelper, describeError } from "./native.js";
+import { fillCode } from "./fill.js";
 import { iconFor, markIconSent } from "./icon.js";
 import {
   allowedSites, declinedSites, noteUsername, recentUsername, setDeclined, syncWatchers,
@@ -42,7 +43,8 @@ function openSetup() {
   chrome.tabs.create({ url: SETUP_URL });
 }
 
-async function fillFromPhone(tab) {
+/** `pointedAt`: the user right-clicked the box to fill, so there is nothing to guess. */
+async function fillFromPhone(tab, pointedAt = false) {
   let url;
   try {
     url = new URL(tab.url);
@@ -86,7 +88,7 @@ async function fillFromPhone(tab) {
     const [{ result }] = await chrome.scripting.executeScript({
       target: { tabId: tab.id, frameIds: [0] },
       func: fillCode,
-      args: [url.origin, r.code],
+      args: [url.origin, r.code, pointedAt],
     });
     const account = r.label ? ` for ${r.label}` : "";
     if (result === "navigated") {
@@ -132,47 +134,6 @@ async function fail(tabId, reply) {
   const { title, detail, setup } = describeError(reply);
   if (setup) openSetup();
   await notify(tabId, { kind: "error", title, detail: setup ? `${detail} Setup help is open in a new tab.` : detail });
-}
-
-// Runs inside the page (top frame). Self-contained: executeScript serialises it.
-function fillCode(expectedOrigin, code) {
-  if (location.origin !== expectedOrigin) return "navigated";
-
-  const usable = (el) =>
-    el instanceof HTMLInputElement &&
-    !el.disabled && !el.readOnly &&
-    ["text", "tel", "number", "password", ""].includes(el.type) &&
-    el.getClientRects().length > 0;
-  const setValue = (el, v) => {
-    // The native setter, so frameworks that track the value (React etc.) see the change.
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v);
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-    el.dispatchEvent(new Event("change", { bubbles: true }));
-  };
-
-  const inputs = [...document.querySelectorAll("input")].filter(usable);
-  const hint = /otp|totp|2fa|mfa|one.?time|code|token|verif/i;
-  const described = (el) => [el.name, el.id, el.placeholder, el.getAttribute("aria-label")].join(" ");
-  const field =
-    (usable(document.activeElement) && document.activeElement) ||
-    inputs.find((el) => el.autocomplete === "one-time-code") ||
-    inputs.find((el) => hint.test(described(el))) ||
-    (inputs.length === 1 ? inputs[0] : null);
-  if (!field) return "none";
-
-  // One box per digit: spread the code over the run of single-character boxes.
-  if (field.maxLength === 1) {
-    const boxes = inputs.filter((el) => el.maxLength === 1 && el.form === field.form);
-    const start = Math.max(0, boxes.indexOf(field));
-    if (boxes.length - start >= code.length) {
-      [...code].forEach((d, i) => setValue(boxes[start + i], d));
-      boxes[start + code.length - 1].focus();
-      return "filled";
-    }
-  }
-  setValue(field, code);
-  field.focus();
-  return "filled";
 }
 
 // Runs inside the page: the status card. Self-contained. Re-rendering updates the same card.
@@ -312,7 +273,7 @@ function renderCard(card) {
   if (ms) host.hideTimer = setTimeout(() => host.remove(), ms);
 }
 
-chrome.action.onClicked.addListener(fillFromPhone);
+chrome.action.onClicked.addListener((tab) => fillFromPhone(tab));
 
 chrome.runtime.onMessage.addListener((msg, sender) => {
   if (sender.id !== chrome.runtime.id || !sender.tab?.url) return;
@@ -360,5 +321,5 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
     });
     return;
   }
-  fillFromPhone(tab);
+  fillFromPhone(tab, true);
 });

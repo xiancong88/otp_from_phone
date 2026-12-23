@@ -4,3 +4,4 @@ android/app/src/main/jniLibs/
 android/app/src/main/java/uniffi/
 android/.gradle/
 android/local.properties
+node_modules/

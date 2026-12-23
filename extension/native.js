@@ -31,7 +31,7 @@ const ERRORS = {
   daemon_not_running: { title: "Helper couldn't start", detail: "Open setup to see what went wrong.", setup: true },
   phone_unreachable: { title: "Can't reach your phone", detail: "Make sure the app is open and Bluetooth is on, then try again." },
   link_lost: { title: "Lost the connection to your phone", detail: "Try again. It reconnects automatically." },
-  no_match: { title: "No account for this site", detail: "Add it in the phone app: scan the QR code the site shows when you set up two-factor sign-in." },
+  no_match: { title: "No account for this site", detail: "Check the address bar first: scam sites use names that look similar. If the site is right, open the phone app and link its account: ⋮ next to it, then Link to a site." },
   denied: { title: "Request declined", detail: "It was declined on your phone." },
   timeout: { title: "No response from your phone", detail: "The request expired before it was approved. Try again." },
   busy: { title: "Already waiting for your phone", detail: "Approve or decline the request that's already on your phone." },

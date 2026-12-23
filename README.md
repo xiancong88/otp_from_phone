@@ -24,6 +24,7 @@ See [BUILD.md](BUILD.md); releases: [RELEASING.md](RELEASING.md); design: [PROTO
     extension/            Chrome MV3 extension: click -> code from the phone -> filled
     android/              phone app: GATT server, accounts, codes, approvals  (see android/README.md)
     installer/            Windows installer for the helper (Inno Setup)
+    tools/extension-tests which box the extension fills, tested in a real browser
     tools/uniffi-bindgen  Kotlin binding generator (outside the workspace)
     tools/web-bluetooth-spike  the original Web Bluetooth spike, kept for reference
 

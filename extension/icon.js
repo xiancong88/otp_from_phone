@@ -1,6 +1,6 @@
 // The site's icon for the phone's account list, from Chrome's own favicon cache (the "favicon"
 // permission): no request to the site or anyone else. Display only: the phone never uses it to
-// decide anything, and it is not shown on the phone's "new site" warning.
+// decide anything, and doesn't show it for the site that is asking.
 //
 // Sent at most once a month per host, small (48 px PNG, under 3 KB) so it fits in one request.
 
