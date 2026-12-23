@@ -62,8 +62,7 @@ icons) drawn from the extension's icon, and notifications use the matching `ic_s
 - **Site icons.** Sent by the extension with a request (Chrome's favicon cache), kept per
   registrable domain in `filesDir/icons` only after an approval, decoded and size-checked
   (`Icons.kt`), and shown on the codes list's site headers and in the approval screen's account
-  picker (each account with its own linked site's icon, never the requesting site's). Never shown
-  on the new-site confirmation.
+  picker (each account with its own linked site's icon, never the requesting site's).
 - **Exporting.** "Export codes" turns chosen accounts into the same
   `otpauth-migration://` QR codes (10 accounts per code; `migration::export`, QR drawn from
   `qr_matrix`). Opening the secrets takes one fingerprint per box (accounts imported together share
@@ -73,10 +72,17 @@ icons) drawn from the extension's icon, and notifications use the matching `ic_s
   name are kept for matching and re-imports) and "Link to a site…" (e.g. for imported accounts).
   "Use another account" on the approval prompt lists the site's accounts plus accounts not linked to
   any site yet; it appears only when that list has more than one entry, so a second account can be
-  added to a site as soon as there is an unlinked one.
+  added to a site you have linked before as soon as there is an unlinked one.
 - **Linking to sites.** An account is linked to a registrable domain (`accounts.google.com` ->
-  `google.com`) the first time that site asks, after the user confirms the site (with a lookalike
-  warning) and picks the account. Later requests from that domain go straight to the fingerprint.
+  `google.com`) in the app only, by typing its address: right after adding the account, or from its
+  menu. A request from a site with no linked account gets no code and no offer to link it, just an
+  explanation: someone on a scam site believes it is the real one, so asking them wouldn't help.
+- **Several computers, and strangers.** `GattService` keeps a send queue per connection (`Link`) and
+  the Rust engine a session per connection, so paired computers can be connected at the same time and
+  nobody else in range can disturb them. One code request at a time; another computer hears `busy`.
+- **One approval screen per request.** `ApproveActivity` belongs to one request id and is closed by
+  the service when that request is answered, expires or loses its connection. It is never reused:
+  BiometricPrompt keeps a visible prompt but gives its result to the newest caller.
 - **Codes** are computed in Rust (`otp_from_phone_proto::totp`, RFC 6238 test vectors) at release time; with
   under 2 s left in the period the phone waits for the next one.
 - **New fingerprint enrolled** -> Android invalidates the secrets' key, so saved accounts must be

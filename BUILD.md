@@ -82,18 +82,22 @@ scan the QR code -> confirm. The page finishes by itself (within about 10 second
 
 ## 6. Add accounts and use
 
-- Phone: **Scan QR code** on a site's two-factor setup page (or **Enter key** if it shows a key).
+- Phone: **Scan QR code** on a site's two-factor setup page (or **Enter key** if it shows a key),
+  then type the website the account is for, e.g. `github.com`. Codes are only ever sent to the websites
+  you enter here.
 - Moving from Google Authenticator: there, *Transfer accounts -> Export accounts*, pick accounts,
   then scan each export QR code with **Scan QR code** (from another device's screen: Google
-  Authenticator blocks screenshots). Tick the accounts, confirm with one fingerprint per code.
+  Authenticator blocks screenshots). Tick the accounts, confirm with one fingerprint per code,
+  then **Enter websites** for them (or later, from each account's ⋮ menu).
 - Moving to another authenticator: **Export codes** (under the accounts) shows QR codes in Google
   Authenticator's transfer format, which most authenticator apps import; scan them from the other device.
 - **Show codes** (above the accounts) shows every current code after one fingerprint; tap a code to
   copy it. Accounts are grouped by site. Use ⋮ (or long-press) on an account to rename it, link it to
-  a site ahead of time, unlink or delete it. Site icons appear after you first use an account from Chrome.
+  a site, unlink or delete it. Site icons appear after you first use an account from Chrome.
 - On that site's code page: click the extension icon, or **Alt+Shift+O**, or right-click the code box
-  -> *Fill code from phone*. Approve on the phone. The first time on each site the phone asks you to
-  confirm the site and pick the account.
+  -> *Fill code from phone*. Approve on the phone. If the phone says no account is
+  linked to the site, check the address bar; if it's right, link the account on the phone (⋮ -> *Link to
+  a site…*) and ask again.
 
 ## Updating later
 

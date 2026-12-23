@@ -12,7 +12,8 @@ Status: draft v1. Sections 12+ record what is implemented and where it departs f
 |---|---|
 | A nearby attacker talks to the phone over BLE | Every message after the handshake is encrypted and authenticated with keys only paired devices hold. Unpaired devices get nothing but a failed handshake. |
 | A nearby attacker pairs while the phone is in pairing mode | Pairing needs a one-time secret shown only in the QR code on the laptop screen. |
-| A phishing site tries to get a code | The phone matches the *origin* the extension reports against bound entries. A lookalike domain has no entry, so it gets `no_match`. |
+| A phishing site tries to get a code | The phone matches the *origin* the extension reports against bound entries. A lookalike domain has no entry, so it gets `no_match`, and the phone never offers to link the domain a request came from (section 12). |
+| Someone in range disturbs or takes over a paired laptop's session | Every connection has its own state on the phone; only a computer that has proven its key counts as connected. |
 | Malware on the laptop requests codes silently | The phone shows the requesting origin and every release needs an explicit approval on the phone backed by an authentication (unlocking from the request, or a fingerprint). Malware can ask, but cannot approve. |
 | A stolen or lost phone | TOTP secrets are encrypted with a Keystore key usable only within 10 s of a strong biometric or the phone's PIN/pattern (see section 12). |
 | A replayed or reordered BLE message | Noise transport nonces reject replays and reordering. |
@@ -120,8 +121,8 @@ Unknown keys are ignored so minor versions can add fields. A message type the re
 | `username` | optional hint: the value of the page's username field, if any |
 | `icon` | optional bytes: the site's icon, a PNG of at most 48 px and about 3 KB, taken from Chrome's favicon cache. Display only. |
 
-The icon is never used to match or decide anything, and it is never shown while the user confirms a
-new site (a look-alike site can send a real site's icon). The phone keeps it only when the request is
+The icon is never used to match or decide anything, and it is never shown for the requesting site on
+the approval screen (a look-alike site can send a real site's icon). The phone keeps it only when the request is
 approved, under the registrable domain, and shows it in the accounts list. The extension sends it at
 most once a month per host.
 
@@ -229,17 +230,20 @@ Decisions made while implementing section 11 that the draft above leaves open or
 - **Unknown helper on `IK`.** The phone completes message 1 to learn the static key, then stays silent if it is not paired. A handshake that fails to decrypt is also silent.
 - **`hello`.** The helper sends it first; the phone replies with its own `hello` echoing the id. Ids are allocated per session by the helper starting at 1.
 - **Origin check.** Both ends reject a non-`https` origin (`malformed` from the phone). The dev `http://localhost` allowance is not implemented.
-- **Approval is two-step.** On `get_code` the phone engine raises an approval event and holds the request; the host calls approve (with the code) or deny. While one is pending, another `get_code` gets `busy`. The 60 s `timeout` is the host's job (the engine has no clock).
+- **Approval is two-step.** On `get_code` the phone engine raises an approval event and holds the request; the host calls approve (with the code) or deny. While one is pending, another `get_code`, from any computer, gets `busy`. The 60 s `timeout` is the host's job (the engine has no clock).
+- **Request handles.** The helper's ids restart with every session, so they never leave the engine: the host sees a handle the phone makes up, unique across connections and never reused (it starts at a random number, so not after an app restart either). When a request's connection ends, the engine says so (`RequestCancelled`) and the host closes its approval screen. An approval that arrives too late is an error and releases nothing.
+- **Several connections.** Anyone in range can connect, and several computers can be paired, so the engine keeps a separate session, partial message and MTU per connection (named by the central's address). A computer counts as connected only after its first authenticated transport message: `IK` message 1 can be recorded and replayed. It then replaces that computer's own older session, which Android may not have reported dead. The engine remembers at most 8 connections and forgets strangers first.
 - **Test vectors.** `frag` and CBOR wire vectors are byte-exact in the unit tests. Noise handshake transcripts cannot be fixed because `snow` draws random ephemeral keys; with a single shared crate that is acceptable.
 - **Milestone-1 keys** are the fixed `noise::dev` keys. They are public; nothing here is secure until pairing (section 5) exists.
 
 ### Pairing (milestone 2)
 
-- **Roles.** The helper is the `XXpsk3` initiator and the phone the responder. The phone only serves `XXpsk3` while pairing mode is open (after the user confirms the scanned code) and only `IK` otherwise; the two are never mixed. Opening pairing mode drops any current session, and `IK` reconnects are not served while it is open.
+- **Roles.** The helper is the `XXpsk3` initiator and the phone the responder. The phone only serves `XXpsk3` while pairing mode is open (after the user confirms the scanned code) and only `IK` otherwise; the two are never mixed. Opening pairing mode drops every current session, and `IK` reconnects are not served while it is open.
 - **Counting failures.** Only message 3 proves knowledge of the PSK, so only a failed message 3 counts toward the 3 attempts. Anything that is not a valid message 1 (for example an `IK` message from an already-paired laptop) is dropped without counting. A nearby attacker who completes message 1 can still burn the 3 attempts and close the window (a denial of service on the pairing window, not a way in); the user just scans a fresh code.
 - **Confirmation.** The helper reads message 2 and sends message 3 before it can know the phone accepted the PSK. It therefore reports `Paired`, and persists the phone key, only after the phone's first authenticated reply (its `hello`). A rejected pairing never produces a stored key.
 - **Expiry and single use.** The engines have no clock. The helper checks the 120 s deadline before each attempt; the phone calls `cancel_pairing` after 120 s. A successful pairing wipes the PSK on both sides, and a reused code gets no response.
-- **`pair_id`** is carried in the QR code but not yet used. When several phones advertise the service UUID, the helper connects to the first it finds.
+- **`pair_id`** is carried in the QR code but not yet used. 
+- **Which phone.** Every phone advertises the same service UUID and nothing else, so only the handshake tells ours from someone else's. The helper tries the phones in range one after the other, those that haven't failed first and then the one that failed longest ago, and disconnects from each that isn't ours. It only considers phones heard in the current scan: the platform's device list also holds addresses Android has since rotated away.
 - **`unpair`** removes the sender's key from the receiver's list immediately, so the next `IK` attempt from that peer is rejected silently.
 
 ### Native messaging (milestone 3)
@@ -253,9 +257,12 @@ Decisions made while implementing section 11 that the draft above leaves open or
   An OS lock on `daemon.lock` keeps it to one daemon. `shutdown` (token-authenticated, used by
   `otp_from_phone_helper stop` and before CLI commands that need Bluetooth) stops it.
 - **Accounts and matching (section 7) on the phone.** Accounts come from `otpauth://totp` QR codes or a
-  typed setup key (SHA-1/6/30). Binding is trust-on-first-use instead of the `enroll` message: the
-  first `get_code` from a registrable domain with no bound entry asks the user to confirm the site
-  (lookalike warning) and pick an entry, and the approving biometric also confirms the binding. A
+  typed setup key (SHA-1/6/30). Binding is done in the app instead of with the `enroll` message:
+  the user types the site's address, right after adding an account or later from its menu. A
+  `get_code` from a registrable domain with no bound entry gets `no_match`, after a screen that says
+  so and where to link one. It does not offer to link the requesting domain (an earlier version did):
+  the user of a phishing site believes it is the real one, so asking them there protects nobody. Only
+  for a domain that already has an entry can "Use another account" add an unbound one to it. A
   phone with no entries at all answers `no_match` immediately. TOTP secrets are sealed with a
   per-use biometric Keystore key and opened through BiometricPrompt's CryptoObject. `enroll` is not
   implemented.
@@ -310,7 +317,9 @@ Decisions made while implementing section 11 that the draft above leaves open or
   short. If that attempt fails, the request gets `phone_unreachable`.
 - **Fill.** The extension reads the origin from `tab.url` at click time (activeTab, no host permissions),
   fills only the top frame, and checks `location.origin` again in the page before filling, so a tab that
-  navigated to another site while the user was approving is not filled. Field choice: the focused input,
-  else `autocomplete="one-time-code"`, else an input whose name/id/label looks like a code field, else
-  the only input on the page; split one-digit boxes are filled in order. With no candidate the code is
-  shown in an overlay for 20 s rather than guessed into a wrong field.
+  navigated to another site while the user was approving is not filled. Field choice (`fill.js`): the box the user
+  right-clicked; else `autocomplete="one-time-code"`; else the box whose name, id or label says "code"
+  most clearly; else a box that says nothing about itself, if it is focused or the only one. Boxes
+  that say they are something else (search, email, zip or promo code, ...) are never guessed, focused
+  or not. Split one-digit boxes are filled in order. With no candidate the code is shown in an overlay
+  to copy, rather than guessed into a wrong field.
