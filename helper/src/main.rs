@@ -27,18 +27,18 @@ macro_rules! logln {
 mod daemon;
 mod ipc;
 mod nmhost;
+mod scan;
 mod store;
 
 use anyhow::{anyhow, bail, Context, Result};
-use btleplug::api::{
-    Central, Characteristic, Manager as _, Peripheral as _, ScanFilter, ValueNotification, WriteType,
-};
-use btleplug::platform::{Adapter, Manager, Peripheral};
+use btleplug::api::{Characteristic, Manager as _, Peripheral as _, ValueNotification, WriteType};
+use btleplug::platform::{Manager, Peripheral};
 use futures::{Stream, StreamExt};
 use otp_from_phone_proto::helper::{HelperEngine, HelperEvent};
 use otp_from_phone_proto::msg::ErrorCode;
 use otp_from_phone_proto::noise::{Keypair, PublicKey};
 use otp_from_phone_proto::pairing::Offer;
+use scan::{reach, Failures};
 use store::{fingerprint, Store};
 use std::pin::Pin;
 use std::time::{Duration, Instant};
@@ -62,27 +62,6 @@ fn clock() -> String {
     let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
     let d = ms % 86_400_000;
     format!("{:02}:{:02}:{:02}.{:03}Z", d / 3_600_000, d / 60_000 % 60, d / 1000 % 60, d % 1000)
-}
-
-async fn find_phone(adapter: &Adapter, timeout: Duration) -> Result<Peripheral> {
-    adapter.start_scan(ScanFilter { services: vec![SERVICE] }).await?;
-    let start = Instant::now();
-    loop {
-        for p in adapter.peripherals().await? {
-            if let Some(props) = p.properties().await? {
-                if props.services.contains(&SERVICE) {
-                    adapter.stop_scan().await?;
-                    logln!("  phone found in {} ms", ms(start.elapsed()));
-                    return Ok(p);
-                }
-            }
-        }
-        if start.elapsed() > timeout {
-            let _ = adapter.stop_scan().await;
-            bail!("phone not found within {timeout:?}: is the app running, advertising, Bluetooth on?");
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
 }
 
 struct Session {
@@ -245,6 +224,7 @@ async fn cmd_pair(name: Option<String>, light_terminal: bool, mtu: Option<usize>
 
     let adapter = Manager::new().await?.adapters().await?.into_iter().next().context("no Bluetooth adapter found")?;
     let mut first = true;
+    let mut failures = Failures::default();
     loop {
         if !first {
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -256,10 +236,9 @@ async fn cmd_pair(name: Option<String>, light_terminal: bool, mtu: Option<usize>
         }
         println!("Waiting for the phone ({} s left)...", left.as_secs());
         // Until the phone has scanned the code and opened pairing mode, attempts fail harmlessly.
-        let attempt: Result<PublicKey> = async {
-            let phone = find_phone(&adapter, left.min(Duration::from_secs(15))).await?;
-            try_pair(phone, keys.clone(), &offer, mtu).await
-        }
+        let attempt = reach(&adapter, &mut failures, left.min(Duration::from_secs(15)), |phone| {
+            try_pair(phone, keys.clone(), &offer, mtu)
+        })
         .await;
         match attempt {
             Ok(phone_key) => {
@@ -291,8 +270,10 @@ async fn cmd_unpair(mtu: Option<usize>) -> Result<()> {
     let keys = store.identity()?;
     let adapter = Manager::new().await?.adapters().await?.into_iter().next().context("no Bluetooth adapter found")?;
     let told_phone = async {
-        let phone = find_phone(&adapter, Duration::from_secs(15)).await?;
-        let mut s = connect(phone, keys, phone_key, mtu).await?;
+        let mut s = reach(&adapter, &mut Failures::default(), Duration::from_secs(15), |phone| {
+            connect(phone, keys.clone(), phone_key, mtu)
+        })
+        .await?;
         let p = s.engine.unpair()?;
         s.write_all(p).await?;
         let _ = s.peripheral.disconnect().await;
@@ -463,12 +444,10 @@ async fn main() -> Result<()> {
         .context("no Bluetooth adapter found")?;
 
     println!("Scanning for phone (service {SERVICE})...");
-    let t = Instant::now();
-    let phone = find_phone(&adapter, Duration::from_secs(20)).await?;
-    println!("Found phone in {} ms", ms(t.elapsed()));
-
-    println!("Connecting...");
-    let mut s = connect(phone, keys, phone_key, mtu).await?;
+    let mut s = reach(&adapter, &mut Failures::default(), Duration::from_secs(20), |phone| {
+        connect(phone, keys.clone(), phone_key, mtu)
+    })
+    .await?;
 
     if do_ping {
         let (id, p) = s.engine.ping()?;

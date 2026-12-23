@@ -7,8 +7,9 @@
 //! - the local server accepts token-authenticated requests on 127.0.0.1 (see ipc.rs).
 
 use crate::ipc::{self, error_reply, DaemonInfo, MAX_LINE};
+use crate::scan::{reach, Failures};
 use crate::store::{fingerprint, Store};
-use crate::{connect, find_phone, get_code, CodeOutcome, Session, RSP};
+use crate::{connect, get_code, CodeOutcome, Session, RSP};
 use anyhow::{bail, Context, Result};
 use btleplug::api::{Manager as _, Peripheral as _};
 use btleplug::platform::{Adapter, Manager};
@@ -378,18 +379,20 @@ impl Link {
         logln!("[daemon] pairing code issued for \"{}\"", offer.name);
 
         let mut retry = false;
+        let mut failures = Failures::default();
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return Ok(Pairing::Ended("The pairing code expired. Start again for a new one.".into()));
             }
-            let (adapter, keys, mtu, offer_ref, wait_first) = (&self.adapter, self.keys.clone(), self.mtu, &offer, retry);
-            let attempt = async move {
-                if wait_first {
+            let attempt = async {
+                if retry {
                     sleep(Duration::from_secs(2)).await;
                 }
-                let phone = find_phone(adapter, left.min(Duration::from_secs(15))).await?;
-                crate::try_pair(phone, keys, offer_ref, mtu).await
+                reach(&self.adapter, &mut failures, left.min(Duration::from_secs(15)), |phone| {
+                    crate::try_pair(phone, self.keys.clone(), &offer, self.mtu)
+                })
+                .await
             };
             tokio::select! {
                 r = attempt => match r {
@@ -450,15 +453,15 @@ impl Link {
     async fn paired(&self, phone_key: PublicKey, jobs: &mut mpsc::Receiver<Cmd>) -> Result<bool> {
         let mut backoff = Duration::from_secs(1);
         let mut pending: Option<Cmd> = None;
+        let mut failures = Failures::default();
         loop {
             if self.state.borrow().state != LinkState::Connecting {
                 self.set(LinkState::Connecting, "Connecting to your phone…");
             }
             let started = Instant::now();
-            let attempt = async {
-                let phone = find_phone(&self.adapter, Duration::from_secs(20)).await?;
-                connect(phone, self.keys.clone(), phone_key, self.mtu).await
-            }
+            let attempt = reach(&self.adapter, &mut failures, Duration::from_secs(20), |phone| {
+                connect(phone, self.keys.clone(), phone_key, self.mtu)
+            })
             .await;
             match attempt {
                 Ok(mut s) => {
