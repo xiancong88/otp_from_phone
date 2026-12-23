@@ -4,6 +4,7 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.otp_from_phone_ffi.OtpAlgorithm
+import uniffi.otp_from_phone_ffi.websitesFor
 import java.util.UUID
 
 /**
@@ -35,6 +36,9 @@ data class Account(
 
     /** The letter in the account's circle. */
     val initial: Char get() = (displayName ?: issuer.ifBlank { name }).firstOrNull()?.uppercaseChar() ?: '?'
+
+    /** The app's own list says this account's service signs in on `site`, so it can't be a look-alike. */
+    fun belongsOn(site: String) = site in websitesFor(issuer)
 
     fun sameIdentity(issuer: String, name: String) =
         this.issuer.equals(issuer, ignoreCase = true) && this.name.equals(name, ignoreCase = true)

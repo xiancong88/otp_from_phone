@@ -30,6 +30,7 @@ import uniffi.otp_from_phone_ffi.accountFromKey
 import uniffi.otp_from_phone_ffi.parseMigration
 import uniffi.otp_from_phone_ffi.parseOffer
 import uniffi.otp_from_phone_ffi.parseOtpauth
+import uniffi.otp_from_phone_ffi.websitesFor
 
 /** Accounts, paired computers, settings, support, and (hidden by default) the timestamped log. */
 class MainActivity : AppCompatActivity() {
@@ -277,13 +278,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * The only way a site becomes entitled to an account's codes. The user types the address: a
-     * request from the computer never offers to link the site it came from (see ApproveActivity).
+     * The website of an account whose service the app doesn't know, or another one for any account.
+     * The user types the address: a request from the computer never asks to link the site it came from
+     * (see ApproveActivity).
      */
     private fun linkToSite(a: Account, cancel: String = "Cancel", next: () -> Unit = {}) {
         textDialog(
-            "Which website is ${a.label} for?", "Website, e.g. github.com", "",
-            "Codes for this account are only sent to the websites you enter here. Type the address you know, " +
+            "Which website is ${a.label} for?", "Website, e.g. github.com",
+            if (a.sites.isEmpty()) websitesFor(a.issuer).firstOrNull() ?: "" else "",
+            "Your computer gets this account's codes only on its linked websites. Type the address you know, " +
                 "not one from a message or a page you're unsure about.",
             cancel, onCancel = next,
         ) { input ->
@@ -301,15 +304,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Ask for the website of each of these new accounts in turn. */
+    /**
+     * Accounts just saved: link those of services the app knows to their main website, as the user
+     * agreed when adding them. Returns those it doesn't know. (A replaced account keeps its sites.)
+     */
+    private fun linkKnown(saved: List<OtpAccount>): List<Account> {
+        val new = saved.mapNotNull { Accounts.find(this, it.issuer, it.account) }.filter { it.sites.isEmpty() }
+        return new.filter { a ->
+            val site = websitesFor(a.issuer).firstOrNull()
+            site?.let { Accounts.link(this, a.id, it) }
+            site == null
+        }
+    }
+
+    /** Ask for the website of each of these accounts in turn. */
     private fun linkEach(accounts: List<Account>) {
         val a = accounts.firstOrNull() ?: return
         linkToSite(a, cancel = if (accounts.size > 1) "Skip" else "Later") { linkEach(accounts.drop(1)) }
     }
-
-    /** Of the accounts just saved, those no site is linked to (a replaced account keeps its sites). */
-    private fun unlinked(saved: List<OtpAccount>): List<Account> =
-        saved.mapNotNull { Accounts.find(this, it.issuer, it.account) }.filter { it.sites.isEmpty() }
 
     private fun confirmDelete(a: Account) {
         dialog()
@@ -359,10 +371,12 @@ class MainActivity : AppCompatActivity() {
         }
         val label = labelOf(acc.issuer, acc.account)
         val existing = Accounts.find(this, acc.issuer, acc.account)
+        val site = websitesFor(acc.issuer).firstOrNull()
         dialog()
             .setTitle(if (existing != null) "Replace $label?" else "Add $label?")
             .setMessage(
                 if (existing != null) "This phone already has $label. Replace it if you set up two-factor again on the site. It keeps its linked sites."
+                else if (site != null) "Its codes will be sent only to $site. You can change that later with ⋮ next to the account."
                 else "Next, you'll enter the website it's for."
             )
             .setOnCancelListener { acc.secret.fill(0) }
@@ -384,7 +398,7 @@ class MainActivity : AppCompatActivity() {
                     Accounts.upsert(this, acc.issuer, acc.account, acc.algorithm, acc.digits.toInt(), acc.period.toInt(), box)
                     UiLog.d("account saved: $label")
                     toast("Saved $label")
-                    linkEach(unlinked(listOf(acc)))
+                    linkEach(linkKnown(listOf(acc)))
                 } catch (e: Exception) {
                     toast("Couldn't save: ${e.message}", long = true)
                 } finally {
@@ -424,7 +438,12 @@ class MainActivity : AppCompatActivity() {
         }
         val labels = b.accounts.map { a ->
             val label = labelOf(a.issuer, a.account)
-            if (Accounts.find(this, a.issuer, a.account) != null) "$label  (replaces the saved one)" else label
+            val site = websitesFor(a.issuer).firstOrNull()
+            when {
+                Accounts.find(this, a.issuer, a.account) != null -> "$label  (replaces the saved one)"
+                site != null -> "$label  →  $site"
+                else -> label
+            }
         }
         checklist(this, "Import accounts$part", labels, "Import", onCancel = wipeAll) { checked ->
             val chosen = b.accounts.filterIndexed { i, _ -> checked[i] }
@@ -454,7 +473,7 @@ class MainActivity : AppCompatActivity() {
                         Accounts.upsert(this, a.issuer, a.account, a.algorithm, a.digits.toInt(), a.period.toInt(), box, i)
                     }
                     UiLog.d("imported $n account(s) from a Google Authenticator export")
-                    afterImport(n, b, unlinked(chosen))
+                    afterImport(n, b, linkKnown(chosen))
                 } catch (e: Exception) {
                     toast("Couldn't save: ${e.message}", long = true)
                 } finally {
@@ -469,16 +488,17 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun afterImport(n: Int, b: MigrationBatch, unlinked: List<Account>) {
+    /** `unknown`: the accounts whose website the app doesn't know. */
+    private fun afterImport(n: Int, b: MigrationBatch, unknown: List<Account>) {
         val more = b.index + 1u < b.size
         val lines = mutableListOf(if (n == 1) "Imported 1 account." else "Imported $n accounts.")
-        if (unlinked.isNotEmpty()) {
-            lines += "Your computer can get an account's codes once you've entered its website: do it now, or later " +
-                "with ⋮ next to the account, then \"Link to a site…\"."
+        if (unknown.isNotEmpty()) {
+            lines += "\nThe app doesn't know the website of ${unknown.joinToString { it.label }}. Your computer can " +
+                "get those codes once you've entered it: now, or later with ⋮ next to the account, then \"Link to a site…\"."
         }
         if (b.skipped.isNotEmpty()) lines += "\nNot supported:\n" + b.skipped.joinToString("\n")
         val d = dialog().setTitle("Done").setMessage(lines.joinToString("\n"))
-        if (unlinked.isNotEmpty()) d.setNeutralButton("Enter websites") { _, _ -> linkEach(unlinked) }
+        if (unknown.isNotEmpty()) d.setNeutralButton("Enter websites") { _, _ -> linkEach(unknown) }
         if (more) {
             d.setNegativeButton("Later", null)
                 .setPositiveButton("Scan code ${b.index + 2u} of ${b.size}") { _, _ -> scanQr() }

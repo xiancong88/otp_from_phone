@@ -6,6 +6,7 @@
 //! * [`msg`]    section 6: CBOR application messages
 //! * [`helper`] / [`phone`]: sans-IO state machines for each end; callers move bytes to and from BLE.
 //! * [`totp`]   section 7: TOTP codes, `otpauth://` links, registrable-domain matching (phone side)
+//! * [`websites`] which websites a service signs in on, from a built-in list
 //! * [`migration`] Google Authenticator export codes (`otpauth-migration://`)
 
 pub mod frag;
@@ -16,6 +17,7 @@ pub mod noise;
 pub mod pairing;
 pub mod phone;
 pub mod totp;
+pub mod websites;
 
 mod link;
 

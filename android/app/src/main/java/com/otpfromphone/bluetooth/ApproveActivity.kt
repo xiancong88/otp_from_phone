@@ -28,9 +28,11 @@ import uniffi.otp_from_phone_ffi.registrableDomain
  * secret's Keystore key needs that biometric, so the fingerprint is both the approval and the
  * decryption.
  *
- * A site no account is linked to gets nothing, and this screen doesn't offer to link one: whoever is
- * looking at a scam site believes it is the real one, so a question here would protect nobody. Sites
- * are linked in the app, by typing the address (MainActivity).
+ * A site no account is linked to gets nothing, and this screen doesn't ask whether to link one:
+ * whoever is looking at a scam site believes it is the real one, so a question here would protect
+ * nobody. What decides is the app's own list of services and their websites ([Account.belongsOn]): it
+ * knows github.com is GitHub's, so a GitHub account can be used there at once. Any other site is
+ * linked in the app, by typing the address (MainActivity).
  *
  * One screen belongs to one request, and closes when the request is over ([close]). Never show a
  * second request in it: BiometricPrompt keeps a visible prompt, text and all, but hands its result to
@@ -198,23 +200,24 @@ class ApproveActivity : AppCompatActivity() {
         }
         // Code pages often don't show the username, so with several accounts on a site, offer the
         // one last used there (most people use the same one most of the time).
+        // None linked yet: accounts of the service this site is known to belong to.
         val linked = all.filter { site in it.sites }.sortedByDescending { it.lastUsed[site] ?: 0L }
+        val usable = linked.ifEmpty { all.filter { it.belongsOn(site) } }
         // The username from the site's login page (sent only if the user let the extension watch
         // this site) picks the account by exact name. It only chooses what is offered first: the
         // fingerprint is still required, and "Use another account" still switches.
         val hinted = username?.trim()?.takeIf { it.isNotEmpty() }
-            ?.let { u -> linked.firstOrNull { it.name.equals(u, ignoreCase = true) } }
+            ?.let { u -> usable.firstOrNull { it.name.equals(u, ignoreCase = true) } }
         // "Use another account": this site's accounts, then accounts not linked to any site yet (e.g. a
         // Google Authenticator import), so a second account can be added to a site the user has
         // linked before (never to a new one: see explainNotLinked). Shown only when
         // there is something to switch to; accounts already used on other sites stay out of the list
         // (the account menu's "Link to a site…" covers an account shared between sites).
-        val choices = (linked + all.filter { it.sites.isEmpty() }).takeIf { it.size > 1 }
+        val choices = (if (linked.isEmpty()) usable else linked + all.filter { it.sites.isEmpty() }).takeIf { it.size > 1 }
+        val first = hinted ?: usable.firstOrNull()?.takeIf { usable.size == 1 || site in it.lastUsed }
         when {
-            hinted != null -> release(hinted, site, linking = false, others = choices)
-            linked.size == 1 -> release(linked[0], site, linking = false, others = choices)
-            linked.size > 1 && site in linked[0].lastUsed -> release(linked[0], site, linking = false, others = choices)
-            linked.size > 1 -> pickFor(site, choices ?: linked)
+            first != null -> release(first, site, linking = site !in first.sites, others = choices)
+            usable.isNotEmpty() -> pickFor(site, choices ?: usable)
             else -> explainNotLinked(site)
         }
     }

@@ -395,6 +395,13 @@ pub fn registrable_domain(origin: String) -> Option<String> {
     totp::registrable_domain(&origin)
 }
 
+/// The registrable domains a service uses ("GitHub" -> `github.com`), its main one first, from the
+/// app's own list: safe to link without the user typing them. Empty if the service isn't known.
+#[uniffi::export]
+pub fn websites_for(issuer: String) -> Vec<String> {
+    otp_from_phone_proto::websites::websites_for(&issuer)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
